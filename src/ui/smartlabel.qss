@@ -65,16 +65,16 @@ QLabel[kind="muted"] { color: #b0b0b0; }
 QScrollArea, QGraphicsView { border: none; }
 QProgressBar { background-color: #3c3c3c; border: none; max-height: 6px; }
 QProgressBar::chunk { background-color: #0d7377; }
-QFrame#statusBar { border-top: 1px solid #555555; background-color: #252525; }
-QFrame#statusDivider, QFrame#topDivider { border: none; background-color: #606060; }
-QFrame#autoResults { border: 1px solid #555555; background-color: #303030; }
-QWidget#studio { font-size: 10pt; }
-#studio QPushButton, #studio QLineEdit, #studio QComboBox, #studio QDoubleSpinBox {
+QFrame#statusBarFrm { border-top: 1px solid #555555; background-color: #252525; }
+QFrame[statusDivider="true"], QFrame#topDividerFrm { border: none; background-color: #606060; }
+QFrame#autoResultsFrm { border: 1px solid #555555; background-color: #303030; }
+QWidget#mainWgt { font-size: 10pt; }
+#mainWgt QPushButton, #mainWgt QLineEdit, #mainWgt QComboBox, #mainWgt QDoubleSpinBox {
     min-height: 30px; max-height: 30px; padding-top: 0; padding-bottom: 0;
 }
-#studio QLineEdit, #studio QComboBox { padding-left: 8px; }
-#studio QDoubleSpinBox { padding-left: 8px; padding-right: 20px; }
-#studio QDoubleSpinBox QLineEdit { min-height: 0; padding: 0; }
-#studio QPushButton[section="true"] { padding-left: 10px; }
-#studio QLabel[kind="muted"] { color: #bcbcbc; }
-#studio QHeaderView::section { padding: 6px 2px; }
+#mainWgt QLineEdit, #mainWgt QComboBox { padding-left: 8px; }
+#mainWgt QDoubleSpinBox { padding-left: 8px; padding-right: 20px; }
+#mainWgt QDoubleSpinBox QLineEdit { min-height: 0; padding: 0; }
+#mainWgt QPushButton[section="true"] { padding-left: 10px; }
+#mainWgt QLabel[kind="muted"] { color: #bcbcbc; }
+#mainWgt QHeaderView::section { padding: 6px 2px; }
