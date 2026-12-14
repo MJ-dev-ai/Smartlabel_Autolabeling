@@ -1,0 +1,94 @@
+□ 오토라벨링
+
+○ 오토라벨링 개요
+
+[오토라벨링의 필요성]
+- 딥러닝 기반 비전 모델의 학습 데이터 요구량이 증가함에 따라 수동 라벨링에 소요되는 시간 및 인력이 데이터 구축의 병목으로 작용함.
+- 산업용 비전의 경우 미세 결함, 비정형 결함 등 전문적인 판단이 필요한 데이터가 많아 라벨링 비용 및 작업 부담이 증가함.
+- 오토라벨링을 통해 초기 데이터 구축 비용을 절감하고, 사용자 검수 및 피드백을 활용하여 학습 데이터의 품질과 생산성을 향상시킬 필요가 있음.
+※ Extreme Clicking for Efficient Object Annotation (ICCV 2017)에서는 기존 수동 Bounding Box 라벨링에 객체당 약 35초가 소요되는 사례를 제시함. 
+Google Research
+
+
+[오토라벨링 트렌드]
+
+- 최근 라벨 생성 알고리즘 트렌드
+
+Text Prompt 기반 Zero-shot Auto-labeling: 텍스트로 검출 대상의 명칭 및 특징을 정의하고, 사전 학습된 Vision-Language Model 또는 Open-vocabulary Detector를 활용하여 별도의 대상별 학습 없이 라벨을 생성하는 방식. (Grounding DINO, Qwen3-VL)
+
+Visual Prompt 기반 Few-shot Auto-labeling: 텍스트로 객체를 설명하는 대신 소수의 라벨링된 객체를 시각적 예시로 제공하여 동일한 유형의 객체를 검출하는 방식. 텍스트로 정의하기 어려운 비정형 객체 및 산업용 결함 검출에 활용 가능함. (PET-DINO, SAM 3, YOLOE) 
+OpenAccess+1
+
+
+Foundation Model 기반 Feature Matching: DINO와 같이 사전 학습된 Vision Backbone에서 Dense Feature를 추출하고, 라벨링된 객체와 미라벨 이미지의 특징 유사도를 비교하여 라벨을 생성하는 방식. 별도의 모델 재학습 없이 등록된 객체의 특징을 활용할 수 있음. (GFR-SAM) 
+arXiv
+
+
+Label Propagation 기반 Auto-labeling: 라벨링된 객체와 미라벨 객체 간의 특징 유사도를 기반으로 라벨 정보를 전파하는 방식. Graph-based Learning 등을 활용하여 소량의 라벨링 데이터로 대규모 데이터셋을 구축함. 
+arXiv
+
+
+- 최근 라벨 품질 관리 트렌드
+
+Multi-model 기반 Auto-labeling: 하나의 모델이 모든 작업을 처리하는 대신 여러 모델이 객체 검출, 의미 판단, 특징 검증 및 영역 보정 등의 역할을 분담하는 방식. 모델 간 상호 보완 및 교차 검증을 통해 자동 생성되는 라벨의 정확도를 향상시킴. (VLM + Detector + DINO + SAM) 
+Roboflow
+
+
+Uncertainty-aware Auto-labeling: 자동 생성된 라벨의 Confidence, 모델 간 예측 불일치 및 불확실성 등을 평가하여 라벨의 신뢰도를 관리하는 방식. 신뢰도가 높은 라벨은 자동 채택 후보로 분류하고, 불확실성이 높은 라벨은 사용자 검수 대상으로 분류하여 라벨링 효율 및 데이터 품질을 향상시킴.
+
+- 최근 모델 학습 및 고도화 트렌드
+
+Foundation Model Bootstrapping 기반 Auto-labeling: 대규모 Foundation Model의 Zero-shot 및 Few-shot 인식 능력을 활용하여 초기 학습 데이터를 구축하고, 사용자 검수를 거친 데이터를 기반으로 상대적으로 경량화된 도메인 특화 모델(RT-DETR, RF-DETR 등)을 학습하는 방식. 초기 라벨링 비용을 절감하고, 이후 특화 모델을 통해 검출 정확도 및 추론 효율 향상을 추구함. 
+Roboflow
+
+
+Human-in-the-loop 기반 반복 학습: 오토라벨링 결과에 대한 사용자의 승인, 수정, 삭제 및 추가 라벨링을 학습 데이터에 반영하여 모델의 성능을 지속적으로 개선하는 방식. Active Learning을 활용하여 불확실성이 높거나 학습 가치가 높은 데이터를 우선적으로 검수함. 
+Project settings
+
+
+Semi-supervised Learning 기반 반복 학습: 사용자가 검수한 정답 라벨과 모델이 자동 생성한 Pseudo-label을 함께 활용하여 모델을 학습하는 방식. Teacher-Student 구조 등을 통해 제한된 수동 라벨링 데이터로 학습 데이터의 활용 범위를 확대함.
+
+Continual Learning 기반 지속 학습: 새로운 데이터 및 결함 클래스가 추가됨에 따라 기존 모델을 점진적으로 학습하는 방식. Experience Replay, LoRA, Adapter 등을 활용하여 기존 학습 정보의 손실과 반복 학습에 따른 연산 비용을 최소화함. 
+Proceedings of Machine Learning Research+1
+
+
+- 최근 산업용 특화 Auto-labeling 트렌드
+
+Anomaly Detection 기반 Auto-labeling: 정상 제품의 특징 분포를 기준으로 비정상 영역을 탐색하는 방식. 사전에 등록되지 않은 결함의 위치도 탐색할 수 있으며, 별도의 분류 알고리즘을 결합하여 결함 유형별 라벨링을 수행할 수 있음. (AnomalyDINO) 
+ML Anthology
+
+
+High-resolution 기반 미세 결함 Auto-labeling: 고해상도 이미지의 축소 과정에서 발생하는 미세 결함의 특징 손실을 방지하기 위해 Image Tiling, Multi-scale Feature Extraction 및 선택적 고해상도 영역 분석을 활용하는 방식. 산업용 미세 결함의 검출 및 라벨 위치 정밀도 향상을 추구함. (Budgeted Memory Updates and Selective High-Resolution Refinement for Few-Shot Industrial Anomaly Detection, 2026.12) 
+arXiv
+
+[오토라벨링 알고리즘 선정]
+ - 생성된 라벨 검수 및 재학습을 위해 Human-in-the-Loop 기반 반복학습 알고리즘을 채택함. 학습 환경 및 라벨링 속도를 고려해 Foundation Model 기반으로 초기 라벨을 생성하고 본 프로젝트 학습에 사용될 RTDETRv4에 검수 완료된 라벨을 학습시키는 방식으로 동작하는 알고리즘을 구현함
+
+[그림] 사용할 알고리즘 도표
+
+ - 알고리즘 흐름은 초기 사용자 샘플 등록, Foundation Model Bootstrapping 기반 오토라벨링, 사용자 검수, 경량 Detection 모델 학습 및 검증 순으로 진행되며, 이후 라벨링시 경량 Detection 모델에 검수 및 추가 학습을 반복하며 라벨링 성능을 끌어올림. 최종 모델은 model폴더에 저장되어 배포 가능하게 구성함
+
+[그림] 알고리즘 Sequence 도표
+
+ - Foundation Model 기반 초기 결함 데이터 생성을 위해 DINOv3 Backbone을 바탕으로 이상 검출 및 분할에 적합하게 학습시킨 오픈소스 모델인 UniADet을 사용함.
+
+[그림] UniADet 모델 공식자료(성능 비교표)
+
+○ 오토라벨링 구현
+
+(코드 설명 구간)
+
+○ 오토라벨링 앱 구현
+
+(앱 구현 설명 구간)
+
+○ 오토라벨링 성능
+
+(성능 설명 구간)
+
+□ 참고문헌
+수동 라벨링 시간에 대한 근거 자료
+https://research.google/pubs/extreme-clicking-for-efficient-object-annotation
+
+UniADet 논문
+https://arxiv.org/abs/2601.05552

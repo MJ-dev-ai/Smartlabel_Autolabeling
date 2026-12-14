@@ -1,0 +1,38 @@
+# Dot-prefixed directories at any depth (keep dotfiles such as .gitignore)
+.*/
+
+# Python, environments and build artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+venv/
+/build/
+/dist/
+/tests/
+
+# Local settings and machine-specific files
+/commit_messages.md
+.env
+.env.*
+!.env.example
+*.local.yml
+*.local.yaml
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local datasets, training runs and model artifacts
+/data/
+/datasets/
+/projects/
+/output/
+/runs/
+/model/weights/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+*.engine
+*.trt

@@ -1,0 +1,52 @@
+project: STL_Autolabeling
+
+num_classes: 2
+classes:
+    0: Scratch
+    1: Dent
+
+params:
+    # 초기 라벨 생성
+    bootstrapping:
+        min_box_size: 4
+        min_area: 16
+        max_candidates: 100
+
+    # 사용자 검수
+    review:
+        priority: uncertainty
+        review_limit: 100
+        include_rejected: false
+
+    # 검출 모델 학습
+    training:
+        model: RTDETRv4
+        imgsz: 640
+        batch_size: 8
+        epochs: 100
+        learning_rate: 0.0001
+        validation_ratio: 0.2
+        seed: 42
+        patience: 15
+        pretrained: true
+        save_best_only: true
+
+    # 반복 학습
+    retraining:
+        use_previous_weights: true
+        use_all_verified_data: true
+        min_new_labels: 10
+
+    # 오토라벨링
+    auto_labeling:
+        confidence: 0.50
+        iou: 0.45
+        auto_accept_threshold: 0.90
+        overwrite_existing: false
+        max_detections: 300
+
+    # 고해상도 이미지 처리
+    tiling:
+        enabled: false
+        tile_size: 640
+        overlap_ratio: 0.2
