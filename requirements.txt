@@ -1,12 +1,13 @@
-# Python 3.11 (Windows). For CUDA 12.8, install torch and torchvision
-# from https://download.pytorch.org/whl/cu128 before installing this file.
+# Python 3.13 (Windows x64)
+--extra-index-url https://download.pytorch.org/whl/cu128
+
 PySide6>=6.6,<7
 PyYAML>=6,<7
 
 # Shared model runtime
-torch==2.8.0
-torchvision==0.23.0
-numpy==1.26.4
+torch==2.8.0+cu128
+torchvision==0.23.0+cu128
+numpy==2.2.6
 opencv-python-headless==4.11.0.86
 Pillow==11.3.0
 

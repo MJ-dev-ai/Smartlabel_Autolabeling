@@ -82,15 +82,19 @@ sequenceDiagram
 
 ### 화면 실행
 
-Windows에서 Python 3.11을 기준으로 프로젝트 루트에서 실행합니다. 현재 화면을 여는 데는 PySide6만 필요합니다.
+Windows x64에서 Python 3.13을 기준으로 프로젝트 루트에서 실행합니다. GUI와 프로젝트 설정 파일을 읽는 데 PySide6와 PyYAML이 필요합니다.
 
 ```powershell
-py -3.11 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install "PySide6>=6.6,<7"
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install "PySide6>=6.6,<7" "PyYAML>=6,<7"
 .\.venv\Scripts\python.exe run.py
 ```
 
-전체 모델 개발 환경의 패키지 목록과 CUDA 12.8용 PyTorch 설치 안내는 [requirements.txt](requirements.txt)를 참고하세요.
+모델 개발 환경까지 구성하려면 같은 가상환경에서 아래 명령을 실행합니다. [requirements.txt](requirements.txt)에 CUDA 12.8용 PyTorch와 torchvision이 포함되어 있습니다.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
 
 ### 코드 구성과 구현 상태
 

@@ -7,7 +7,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (QGraphicsView, QGraphicsScene, QGraphicsPixmapItem, 
                                QGraphicsRectItem, QGraphicsSimpleTextItem, QMenu)
 from enum import Enum, auto
-from config.config import ROOT
+from config.config import ROOT, IMAGE_EXTENSIONS
 
 
 class InteractionState(Enum):
@@ -35,12 +35,6 @@ label_color = [
     QColor("#FF80AB"),  # LIGHT PINK
     QColor("#D4FF00"),  # YELLOW GREEN
 ]
-
-IMAGE_EXTENSIONS = (
-    ".jpg", ".jpeg", ".jfif", ".png", ".bmp",
-    ".tif", ".tiff", ".webp", ".pgm", ".ppm"
-)
-
 
 class ResizeHandle(Enum):
     # 중심 기준 핸들 방향 (x, y)
@@ -140,8 +134,6 @@ class ImageCanvas(QGraphicsView):
 
     def set_classes(self, names: list[str]) -> None:
         """프로젝트의 클래스 순서에 맞춰 메뉴와 표시를 갱신합니다."""
-        if names and any(c >= len(names) for c, _ in self._label_items.values()):
-            raise ValueError("현재 박스에 해당하는 클래스가 없습니다.")
         self._class_names = list(names)
         self._box_menu.clear()
         for class_id, name in enumerate(names):
@@ -247,7 +239,7 @@ class ImageCanvas(QGraphicsView):
         bbox = item.rect()
         color = label_color[class_id % len(label_color)]
         pen = QPen(color)
-        name = self._class_names[class_id] if self._class_names else str(class_id)
+        name = self._class_names[class_id] if 0 <= class_id < len(self._class_names) else str(class_id)
         pen.setWidth(2)
         pen.setCosmetic(True)
 
@@ -269,8 +261,8 @@ class ImageCanvas(QGraphicsView):
         if self.state != InteractionState.SELECTED:
             return
         _, item = self._label_items[self._selected_label_id]
-        if self._class_names:
-            self._class_actions.actions()[item.data(1)].setChecked(True)
+        for action in self._class_actions.actions():
+            action.setChecked(action.data() == item.data(1))
         self._box_menu.popup(event.globalPos())
 
     def _on_box_action(self, action: QAction) -> None:
@@ -353,7 +345,7 @@ class ImageCanvas(QGraphicsView):
 
     def set_current_class(self, class_id: int | None) -> None:
         """새 라벨에 사용할 클래스를 지정합니다. None이면 생성을 중지합니다."""
-        self._current_class_id = class_id
+        self._current_class_id = class_id if class_id >= 0 else None
 
     def _show_selection(self, rect: QRectF | None) -> None:
         """선택 테두리와 화면 크기가 고정된 핸들을 함께 갱신합니다."""

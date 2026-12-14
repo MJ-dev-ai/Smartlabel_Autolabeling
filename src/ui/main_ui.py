@@ -25,8 +25,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from config.config import ICONS, WEIGHTS
-from src.ui.image_canvas import ImageCanvas, label_color
+from config.config import ICONS
+from src.ui.image_canvas import ImageCanvas
 
 
 class StatusLabel(QLabel):
@@ -115,13 +115,7 @@ def section(title):
 class MainUI(QWidget):
     """독립 실행 또는 setCentralWidget(MainUI())로 사용하는 라벨링 화면."""
 
-    def __init__(
-        self,
-        parent: QWidget | None = None,
-        *,
-        class_names: list[str] | None = None,
-        model_names: list[str] | None = None,
-    ):
+    def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("mainWgt")
         available = self.screen().availableGeometry()
@@ -132,12 +126,7 @@ class MainUI(QWidget):
         self.setStyleSheet(
             theme.read_text(encoding="utf-8").replace("ICON_DIR", ICONS.as_posix())
         )
-        self.class_names = (
-            ["Scratch", "Dent", "Reserved"]
-            if class_names is None
-            else list(class_names)
-        )
-        self.image_canvas = ImageCanvas(self, class_names=self.class_names)
+        self.image_canvas = ImageCanvas(self)
         root = QVBoxLayout(self)
         root.setContentsMargins(10, 10, 10, 4)
         root.setSpacing(10)
@@ -217,7 +206,7 @@ class MainUI(QWidget):
         root.addWidget(self.top_divider_frm)
         self.main_spl = QSplitter(Qt.Horizontal)
         root.addWidget(self.main_spl, 1)
-        self._build_controls(model_names)
+        self._build_controls()
         self.main_spl.addWidget(self.image_canvas)
         self.empty_image_lbl = label("이미지 폴더를 열어 시작하세요", "muted")
         self.empty_image_lbl.setAlignment(Qt.AlignCenter)
@@ -298,7 +287,7 @@ class MainUI(QWidget):
         self.log_message_lbl = label("프로젝트 YAML 또는 이미지 폴더를 열어주세요.")
         self.log_message_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.log_message_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.project_name_lbl = label("기본 프로젝트", "title")
+        self.project_name_lbl = label("프로젝트 미선택", "title")
         self.project_name_lbl.setMinimumWidth(0)
         self.project_name_lbl.setMaximumWidth(260)
         self.image_summary_lbl = label("이미지 없음    ·    미저장 0장")
@@ -326,7 +315,7 @@ class MainUI(QWidget):
             bar.addWidget(divider)
             bar.addWidget(widget, 1 if widget is self.log_message_lbl else 0)
 
-    def _build_controls(self, model_names: list[str] | None) -> None:
+    def _build_controls(self) -> None:
         self.controls_wgt = QWidget()
         self.controls_wgt.setMinimumWidth(250)
         self.main_spl.addWidget(self.controls_wgt)
@@ -355,21 +344,8 @@ class MainUI(QWidget):
             QComboBox.AdjustToMinimumContentsLengthWithIcon
         )
         self.class_cmb.setPlaceholderText("클래스 선택")
-        for i, name in enumerate(self.class_names):
-            self.class_cmb.addItem(f"{i}:  {name}")
-            self.class_cmb.setItemData(
-                i, label_color[i % len(label_color)], Qt.DecorationRole
-            )
-        if self.class_names:
-            self.class_cmb.setCurrentIndex(0)
         form.addWidget(self.class_cmb)
-        names = ", ".join(self.class_names[:4])
-        if len(self.class_names) > 4:
-            names += " …"
-        self.class_info_lbl = label(
-            f"총 {len(self.class_names)}개  ·  {names}" if names else "총 0개", "muted"
-        )
-        self.class_info_lbl.setToolTip("\n".join(self.class_names))
+        self.class_info_lbl = label("총 0개", "muted")
         self.class_info_lbl.setWordWrap(True)
         form.addWidget(self.class_info_lbl)
 
@@ -382,7 +358,7 @@ class MainUI(QWidget):
         stack.addWidget(self.auto_labeling_frm)
         self.initial_labeling_title_lbl = label("01   초기 라벨 생성", "title")
         form.addWidget(self.initial_labeling_title_lbl)
-        self.backbone_info_lbl = label("UniADet · DINOv3 (고정)", "muted")
+        self.backbone_info_lbl = label("초기 모델 미설정", "muted")
         form.addWidget(self.backbone_info_lbl)
         self.generate_initial_labels_btn = button("초기 라벨 생성 시작")
         form.addWidget(self.generate_initial_labels_btn)
@@ -416,14 +392,11 @@ class MainUI(QWidget):
             QComboBox.AdjustToMinimumContentsLengthWithIcon
         )
         self.model_cmb.setAccessibleName("재학습 모델")
-        self.model_cmb.addItems(
-            ["RT-DETRv4"] if model_names is None else model_names
-        )
         self.model_cmb.setPlaceholderText("재학습 모델 선택")
         form.addWidget(self.model_cmb)
         self.model_path_lbl = label("모델 저장 경로", "muted")
         form.addWidget(self.model_path_lbl)
-        self.model_path_le = QLineEdit(str(WEIGHTS))
+        self.model_path_le = QLineEdit()
         self.model_path_le.setAccessibleName("모델 저장 경로")
         self.model_path_le.setPlaceholderText("저장 폴더 선택")
         self.model_path_le.setToolTip(self.model_path_le.text())
@@ -439,9 +412,14 @@ class MainUI(QWidget):
         form.addSpacing(9)
         self.auto_labeling_title_lbl = label("04   오토라벨링", "title")
         form.addWidget(self.auto_labeling_title_lbl)
-        self.confidence_dsb = QDoubleSpinBox(maximum=1, singleStep=0.05, value=0.50)
-        self.iou_dsb = QDoubleSpinBox(maximum=1, singleStep=0.05, value=0.45)
+        self.confidence_dsb = QDoubleSpinBox()
+        self.iou_dsb = QDoubleSpinBox()
         for spin in (self.confidence_dsb, self.iou_dsb):
+            # 유효한 임계값 0과 미설정 상태를 구분합니다.
+            spin.setSingleStep(10 ** -spin.decimals())
+            spin.setRange(-spin.singleStep(), 1)
+            spin.setSpecialValueText("미설정")
+            spin.setValue(spin.minimum())
             spin.setFixedWidth(100)
         self.confidence_lbl = label("Confidence")
         row(form, self.confidence_lbl, None, self.confidence_dsb)
@@ -512,17 +490,10 @@ class MainUI(QWidget):
         self.file_filter_cmb = QComboBox()
         self.file_filter_cmb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.file_filter_cmb.addItems(["전체 이미지", "라벨 있음", "라벨 없음"])
-        self.file_filter_cmb.addItems(
-            [f"{i}:  {name}" for i, name in enumerate(self.class_names)]
-        )
         form.addWidget(self.file_filter_cmb)
         self.files_tv = QTableView()
         self.files_model = QStandardItemModel(self.files_tv)
-        compact = len(self.class_names) > 5
-        headers = [
-            f"{i:02}" if compact else name for i, name in enumerate(self.class_names)
-        ]
-        self.files_model.setHorizontalHeaderLabels(["이미지명", "합계", *headers])
+        self.files_model.setHorizontalHeaderLabels(["이미지명", "합계"])
         self.files_tv.setModel(self.files_model)
         self.files_tv.setEditTriggers(QTableView.NoEditTriggers)
         self.files_tv.setSelectionBehavior(QTableView.SelectRows)
@@ -537,16 +508,6 @@ class MainUI(QWidget):
         header.setSectionResizeMode(QHeaderView.Interactive)
         self.files_tv.setColumnWidth(0, 122)
         self.files_tv.setColumnWidth(1, 48)
-        for i, name in enumerate(self.class_names):
-            header_item = self.files_model.horizontalHeaderItem(i + 2)
-            header_item.setToolTip(f"{i}: {name}")
-            header_item.setForeground(label_color[i % len(label_color)].lighter(125))
-            self.files_tv.setColumnWidth(
-                i + 2,
-                42
-                if compact
-                else max(56, header.fontMetrics().horizontalAdvance(name) + 18),
-            )
         form.addWidget(self.files_tv, 1)
         self.file_totals_lbl = label("표시 0 / 0장    전체 라벨 0개", "muted")
         form.addWidget(self.file_totals_lbl)

@@ -20,7 +20,10 @@ params:
 
     # 검출 모델 학습
     training:
-        model: RTDETRv4
+        model:
+            RTDETRv4: model/pretrained/RTv4-S-hgnet.pth
+            YOLO26s: model/pretrained/yolo26.pt
+
         imgsz: 640
         batch_size: 8
         epochs: 100

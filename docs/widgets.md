@@ -144,7 +144,6 @@ self.log_message_lbl.setText("검수 준비 완료")
 
 | Python 속성 | Qt objectName | 타입 | 용도 |
 | --- | --- | --- | --- |
-| `self.class_names` | — | `list[str]` | 클래스 이름 목록 |
 | `self.files_model` | `filesModel` | `QStandardItemModel` | 파일 탐색기 표의 데이터 모델 |
 | `self.fullscreen_sc` | `fullscreenSc` | `QShortcut` | F11 전체 화면 전환 |
 | `self.escape_sc` | `escapeSc` | `QShortcut` | Esc 전체 화면 또는 최대화 해제 |

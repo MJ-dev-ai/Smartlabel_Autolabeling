@@ -12,7 +12,11 @@ ICONS = ROOT / "assets" / "icons"
 
 # Configuration Paths
 CONFIG = ROOT / "config"
-CONFIG_FILE = CONFIG / "config.yml"
+
+IMAGE_EXTENSIONS = (
+    ".jpg", ".jpeg", ".jfif", ".png", ".bmp",
+    ".tif", ".tiff", ".webp", ".pgm", ".ppm",
+)
 
 # External Paths
 EXTERNALS = ROOT / "externals"
@@ -27,7 +31,7 @@ WEIGHTS = MODEL / "weights"
 OUTPUT = ROOT / "output"
 LOGS = OUTPUT / "logs"
 LABELS = OUTPUT / "labels"
-PROJECTS = ROOT / "projects"
+PROJECTS = CONFIG / "projects"
 
 # Document Paths
 DOCS = ROOT / "docs"
