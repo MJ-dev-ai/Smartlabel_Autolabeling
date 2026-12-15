@@ -1,0 +1,7 @@
+# COCO evaluation and fixed-threshold precision/recall settings.
+evaluator:
+  type: CocoEvaluator
+  iou_types:
+  - bbox
+val_conf_threshold: 0.5
+val_match_iou_threshold: 0.5

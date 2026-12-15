@@ -1,0 +1,23 @@
+# Execution, checkpoints, logging, AMP and EMA. Supply output_dir and checkpoint paths in user config.
+task: detection
+print_freq: 10
+output_dir: null
+checkpoint_freq: 4
+sync_bn: false
+find_unused_parameters: true
+use_amp: true
+scaler:
+  type: GradScaler
+  enabled: true
+use_ema: true
+ema:
+  type: ModelEMA
+  decay: 0.9999
+  warmups: 1000
+  start: 0
+summary_dir: null
+device: ''
+seed: 42
+resume: null
+tuning: null
+last_epoch: -1

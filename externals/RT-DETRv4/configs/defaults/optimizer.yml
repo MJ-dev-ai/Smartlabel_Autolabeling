@@ -1,0 +1,28 @@
+# Optimizer and learning-rate recipe. warmup_iter is iterations, not epochs. Changing epoches does not rescale augmentation schedules in data.yml.
+optimizer:
+  type: AdamW
+  params:
+  - params: ^(?=.*backbone)(?!.*bn).*$
+    lr: 0.0002
+  - params: ^(?=.*(?:norm|bn)).*$
+    weight_decay: 0.0
+  lr: 0.0004
+  betas:
+  - 0.9
+  - 0.999
+  weight_decay: 0.0001
+lr_scheduler:
+  type: MultiStepLR
+  milestones:
+  - 500
+  gamma: 0.1
+lr_warmup_scheduler:
+  type: LinearWarmup
+  warmup_duration: 500
+epoches: 200
+lrsheduler: flatcosine
+lr_gamma: 0.5
+warmup_iter: 2000
+flat_epoch: 64
+no_aug_epoch: 12
+clip_max_norm: 0.1

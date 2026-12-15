@@ -1,0 +1,22 @@
+# Internal backbone preset; merge after defaults.yml when selecting this backbone.
+RTv4:
+  backbone: CSPResNet
+CSPResNet:
+  name: x
+  act: silu
+  return_idx:
+  - 1
+  - 2
+  - 3
+  use_large_stem: true
+  use_alpha: false
+  pretrained: false
+HybridEncoder:
+  in_channels:
+  - 320
+  - 640
+  - 1280
+  feat_strides:
+  - 8
+  - 16
+  - 32

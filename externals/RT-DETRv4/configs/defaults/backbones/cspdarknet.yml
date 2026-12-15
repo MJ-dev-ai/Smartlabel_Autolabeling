@@ -1,0 +1,21 @@
+# Internal backbone preset; merge after defaults.yml when selecting this backbone.
+RTv4:
+  backbone: CSPDarkNet
+CSPDarkNet:
+  in_channels: 3
+  width_multi: 1.0
+  depth_multi: 1.0
+  return_idx:
+  - 2
+  - 3
+  - -1
+  act: silu
+HybridEncoder:
+  in_channels:
+  - 256
+  - 512
+  - 1024
+  feat_strides:
+  - 8
+  - 16
+  - 32

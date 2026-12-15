@@ -78,3 +78,10 @@ QWidget#mainWgt { font-size: 10pt; }
 #mainWgt QPushButton[section="true"] { padding-left: 10px; }
 #mainWgt QLabel[kind="muted"] { color: #bcbcbc; }
 #mainWgt QHeaderView::section { padding: 6px 2px; }
+#autoLabelingBodyWgt QPushButton:disabled {
+    color: #999999; background-color: #323232; border-color: #494949;
+}
+#autoLabelingBodyWgt QPushButton[accent="true"]:enabled {
+    background-color: #0d7377; border-color: #13888c; color: white;
+}
+#autoLabelingBodyWgt QPushButton[accent="true"]:enabled:hover { background-color: #11868a; }

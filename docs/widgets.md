@@ -5,11 +5,19 @@
 ```python
 # MainWindow 메서드 안에서 사용
 self.class_cmb.currentIndexChanged.connect(self._select_class)
-threshold = self.confidence_dsb.value()
+class_id = self.class_cmb.currentIndex()
 self.log_message_lbl.setText("검수 준비 완료")
 ```
 
 클래스 선택 시그널은 생성자에서 이미 연결합니다. 표의 용도는 화면에서 각 위젯이 맡는 역할이며, 일부 버튼의 실행 로직은 아직 구현 전입니다.
+
+## 프로젝트별 콤보박스
+
+[stl_config.yml](../config/projects/stl_config.yml)의 `combos`에서 검출 모델, 학습 모드, 시작 가중치, 입력 해상도를 지정합니다. 각 항목의 `options` 순서대로 표시하고 `default` 값을 선택합니다. 표시명을 따로 지정할 때는 선택값을 키로, 표시명을 값으로 작성합니다.
+
+프로젝트를 열 때 [공통 학습 설정](../config/default.yml)을 읽고 `externals/RT-DETRv4/configs/autolabeling/<모드 이름 소문자>.yml`에 지정된 항목을 덮어씁니다. Default는 별도 파일 없이도 사용할 수 있습니다. 다른 모드는 파일이 없거나 비어 있으면 비활성화됩니다. 파일을 추가하거나 수정한 뒤 프로젝트를 다시 열면 반영됩니다.
+
+학습 시작 시 모델 크기와 입력 해상도는 화면 선택값을 사용합니다. 이미 실행 중인 학습의 설정은 바뀌지 않습니다.
 
 ## 이름 규칙
 
@@ -45,55 +53,56 @@ self.log_message_lbl.setText("검수 준비 완료")
 | `self.image_canvas` | `imageCanvas` | `ImageCanvas` | 이미지 표시 및 라벨 박스 편집 |
 | `self.empty_image_lbl` | `emptyImageLbl` | `QLabel` | 이미지가 없을 때 표시할 안내문 |
 
-## 왼쪽 패널과 라벨링
+## 왼쪽 패널
 
 | Python 속성 | Qt objectName | 타입 | 용도 |
 | --- | --- | --- | --- |
 | `self.controls_wgt` | `controlsWgt` | `QWidget` | 왼쪽 패널 전체 |
 | `self.controls_sa` | `controlsSa` | `QScrollArea` | 설정 영역 스크롤 |
 | `self.controls_content_wgt` | `controlsContentWgt` | `QWidget` | 스크롤 영역 내부 컨테이너 |
-| `self.labeling_frm` | `labelingFrm` | `QFrame` | 라벨링 영역 |
-| `self.toggle_labeling_btn` | `toggleLabelingBtn` | `QPushButton` | 라벨링 영역 접기와 펼치기 |
-| `self.labeling_body_wgt` | `labelingBodyWgt` | `QWidget` | 라벨링 설정 본문 |
-| `self.class_cmb` | `classCmb` | `QComboBox` | 새 박스에 사용할 클래스 선택 |
-| `self.class_info_lbl` | `classInfoLbl` | `QLabel` | 클래스 수와 이름 요약 |
 
-## 초기 라벨 생성과 검수
+## 오토라벨링 실행과 검수
+
+선택한 모델 저장 폴더에서 현재 프로젝트 경로와 클래스 목록이 일치하는 최근 학습 결과를 찾습니다. 정상 종료 후 생성된 `detector.json`과 가중치가 모두 있어야 해당 RT-DETRv4 모델을 표시합니다. 그 전에는 PET-DINO를 표시합니다. 학습 설정에서 다음에 학습할 모델을 바꿔도 현재 후보 생성 모델은 유지됩니다.
 
 | Python 속성 | Qt objectName | 타입 | 용도 |
 | --- | --- | --- | --- |
 | `self.auto_labeling_frm` | `autoLabelingFrm` | `QFrame` | 오토라벨링 영역 |
 | `self.toggle_auto_labeling_btn` | `toggleAutoLabelingBtn` | `QPushButton` | 오토라벨링 영역 접기와 펼치기 |
-| `self.auto_labeling_body_wgt` | `autoLabelingBodyWgt` | `QWidget` | 오토라벨링 설정 본문 |
-| `self.initial_labeling_title_lbl` | `initialLabelingTitleLbl` | `QLabel` | 초기 라벨 생성 단계 제목 |
-| `self.backbone_info_lbl` | `backboneInfoLbl` | `QLabel` | 초기 모델과 백본 안내 |
-| `self.generate_initial_labels_btn` | `generateInitialLabelsBtn` | `QPushButton` | 초기 라벨 생성 시작 |
-| `self.review_pending_lbl` | `reviewPendingLbl` | `QLabel` | 사용자 검수 단계 제목과 대기 수 |
-| `self.review_count_lbl` | `reviewCountLbl` | `QLabel` | 검수 처리 건수 |
-| `self.review_pgb` | `reviewPgb` | `QProgressBar` | 검수 진행률 |
+| `self.auto_labeling_body_wgt` | `autoLabelingBodyWgt` | `QWidget` | 오토라벨링 실행 본문 |
+| `self.generation_model_lbl` | `generationModelLbl` | `QLabel` | 프로젝트에서 자동 선택한 후보 생성 모델 |
+| `self.generation_hint_lbl` | `generationHintLbl` | `QLabel` | 미라벨 이미지 수 또는 다음 작업 |
+| `self.generate_initial_labels_btn` | `generateInitialLabelsBtn` | `QPushButton` | 참조 박스 수 표시 및 PET-DINO 초기 후보 생성 |
+| `self.review_hint_lbl` | `reviewHintLbl` | `QLabel` | 검수 대기 수 |
+| `self.training_hint_lbl` | `trainingHintLbl` | `QLabel` | 학습 대상 이미지와 라벨 수 |
 | `self.start_review_btn` | `startReviewBtn` | `QPushButton` | 검수 시작 |
-| `self.review_actions_wgt` | `reviewActionsWgt` | `QWidget` | 검수 결정 버튼 모음 |
-| `self.approve_btn` | `approveBtn` | `QPushButton` | 승인 |
-| `self.reject_btn` | `rejectBtn` | `QPushButton` | 반려 |
-| `self.skip_btn` | `skipBtn` | `QPushButton` | 보류 후 다음 항목으로 이동 |
+| `self.start_retrain_btn` | `startRetrainBtn` | `QPushButton` | 학습 시작 및 중지 |
+| `self.start_auto_labeling_btn` | `startAutoLabelingBtn` | `QPushButton` | 학습 모델로 라벨 후보 생성 |
 
-## 재학습과 오토라벨링 실행
+## 오토라벨링 설정
 
 | Python 속성 | Qt objectName | 타입 | 용도 |
 | --- | --- | --- | --- |
-| `self.retrain_title_lbl` | `retrainTitleLbl` | `QLabel` | 재학습 단계 제목 |
+| `self.filter_frm` | `filterFrm` | `QFrame` | 라벨 후보 필터 |
+| `self.toggle_filter_btn` | `toggleFilterBtn` | `QPushButton` | 후보 필터 접기와 펼치기 |
+| `self.filter_body_wgt` | `filterBodyWgt` | `QWidget` | Confidence 및 IoU |
+| `self.auto_settings_frm` | `autoSettingsFrm` | `QFrame` | 학습 설정 영역 |
+| `self.toggle_auto_settings_btn` | `toggleAutoSettingsBtn` | `QPushButton` | 설정 접기와 펼치기 |
+| `self.auto_settings_body_wgt` | `autoSettingsBodyWgt` | `QWidget` | 설정 본문 |
 | `self.model_lbl` | `modelLbl` | `QLabel` | 검출 모델 항목명 |
-| `self.model_cmb` | `modelCmb` | `QComboBox` | 검출 모델 선택 |
+| `self.model_cmb` | `modelCmb` | `QComboBox` | RT-DETRv4 크기 선택 (S, M, L) |
+| `self.training_mode_cmb` | `trainingModeCmb` | `QComboBox` | 학습 모드 (현재 Default만 활성화) |
+| `self.checkpoint_cmb` | `checkpointCmb` | `QComboBox` | 사전 학습 모델, 이전 학습 결과, 직접 선택, 무작위 초기화 |
+| `self.image_size_cmb` | `imageSizeCmb` | `QComboBox` | 학습 및 검증 입력 해상도 |
 | `self.model_path_lbl` | `modelPathLbl` | `QLabel` | 모델 저장 경로 항목명 |
 | `self.model_path_le` | `modelPathLe` | `QLineEdit` | 모델 저장 폴더 경로 |
 | `self.browse_model_folder_btn` | `browseModelFolderBtn` | `QPushButton` | 모델 저장 폴더 탐색 |
-| `self.start_retrain_btn` | `startRetrainBtn` | `QPushButton` | 재학습 시작 |
-| `self.auto_labeling_title_lbl` | `autoLabelingTitleLbl` | `QLabel` | 오토라벨링 단계 제목 |
 | `self.confidence_lbl` | `confidenceLbl` | `QLabel` | Confidence 항목명 |
-| `self.confidence_dsb` | `confidenceDsb` | `QDoubleSpinBox` | 신뢰도 임계값 |
+| `self.confidence_slider` | `confidenceSlider` | `QSlider` | 신뢰도 조절 (0~100) |
+| `self.confidence_value_lbl` | `confidenceValueLbl` | `QLabel` | 신뢰도 표시 (0.00~1.00) |
 | `self.iou_lbl` | `iouLbl` | `QLabel` | IoU 항목명 |
-| `self.iou_dsb` | `iouDsb` | `QDoubleSpinBox` | IoU 임계값 |
-| `self.start_auto_labeling_btn` | `startAutoLabelingBtn` | `QPushButton` | 오토라벨링 시작 |
+| `self.iou_slider` | `iouSlider` | `QSlider` | IoU 조절 (0~100) |
+| `self.iou_value_lbl` | `iouValueLbl` | `QLabel` | IoU 표시 (0.00~1.00) |
 
 ## 오토라벨링 결과
 
@@ -110,10 +119,16 @@ self.log_message_lbl.setText("검수 준비 완료")
 | `self.pending_labels_title_lbl` | `pendingLabelsTitleLbl` | `QLabel` | 검수 대기 항목명 |
 | `self.pending_labels_lbl` | `pendingLabelsLbl` | `QLabel` | 검수를 기다리는 라벨 수 |
 
-## 오른쪽 파일 탐색기
+## 오른쪽 라벨링과 파일 탐색기
 
 | Python 속성 | Qt objectName | 타입 | 용도 |
 | --- | --- | --- | --- |
+| `self.right_panel_wgt` | `rightPanelWgt` | `QWidget` | 오른쪽 패널 전체 |
+| `self.labeling_frm` | `labelingFrm` | `QFrame` | 라벨링 영역 |
+| `self.toggle_labeling_btn` | `toggleLabelingBtn` | `QPushButton` | 라벨링 영역 접기와 펼치기 |
+| `self.labeling_body_wgt` | `labelingBodyWgt` | `QWidget` | 라벨링 설정 본문 |
+| `self.class_cmb` | `classCmb` | `QComboBox` | 새 박스에 사용할 클래스 선택 |
+| `self.class_info_lbl` | `classInfoLbl` | `QLabel` | 클래스 수와 이름 요약 |
 | `self.explorer_frm` | `explorerFrm` | `QFrame` | 파일 탐색기 영역 |
 | `self.toggle_explorer_btn` | `toggleExplorerBtn` | `QPushButton` | 파일 탐색기 접기와 펼치기 |
 | `self.explorer_body_wgt` | `explorerBodyWgt` | `QWidget` | 파일 탐색기 본문 |

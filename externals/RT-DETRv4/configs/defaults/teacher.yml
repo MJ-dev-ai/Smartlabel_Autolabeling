@@ -1,0 +1,2 @@
+__include__:
+    - ./teachers/dinov3_vitb16.yml

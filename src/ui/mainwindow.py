@@ -1,22 +1,25 @@
 """라벨링 앱의 위젯과 동작을 연결하는 메인 창."""
 
+import json
 import logging
+import sys
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from datetime import datetime
+from importlib.util import find_spec
 from pathlib import Path
 
 import yaml
-from PySide6.QtCore import QSettings, QSignalBlocker, QTimer
+from PySide6.QtCore import QProcess, QSignalBlocker
 from PySide6.QtGui import QAction, QKeySequence, QStandardItem
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QLabel,
+    QDialog, QDialogButtonBox, QFileDialog, QLabel,
     QMessageBox, QProgressDialog, QVBoxLayout, QWidget,
 )
 
 from config import config
-from src.core.dataset import Label, save_labels
-from src.core.logger import get_logger
+from src.core.label_io import Label, save_labels
+from src.core.logger import logger
 from src.core.ui_worker import FolderWorker
 from src.ui.main_ui import MainUI
 
@@ -31,24 +34,24 @@ class MainWindow(MainUI):
         self.current_image_index = -1
         self.modified_images: set[Path] = set()
         self.saved_labels = {}
-        self.label_versions = {}
         self.undo_history = {}
         self.redo_history = {}
         self.visible_rows = []
         self.totals = Counter()
-        self.project_path = None
-        self.logger = get_logger()
-        self.settings = QSettings(str(config.OUTPUT / "settings.ini"), QSettings.IniFormat)
+        self.reference_count = 0
+        self.trained_model_path: Path | None = None
+        self.project_path: Path | None = None
 
         self.file_filter_cmb.addItem("정상 (빈 TXT)")
         self.connect_ui()
+        self.setup_training()
         self.filter_files()
-        if self.settings.value("restore", False, type=bool):
-            QTimer.singleShot(0, self.restore_session)
+        self.on_open_project_btn(_project_yml=config.DEFAULT_PROJECT)
 
     def connect_ui(self) -> None:
+        """UI의 Signal 및 ImageCanvas의 Signal을 연결합니다."""
         self.class_cmb.currentIndexChanged.connect(self.image_canvas.set_current_class)
-        self.model_cmb.currentIndexChanged.connect(lambda _: self.model_path_le.setText(self.model_cmb.currentData() or ""))
+        self.start_retrain_btn.clicked.connect(self.start_training)
         self.open_project_btn.clicked.connect(self.on_open_project_btn)
         self.open_image_folder_btn.clicked.connect(self.on_open_image_folder_btn)
         self.open_label_folder_btn.clicked.connect(self.on_open_label_folder_btn)
@@ -80,19 +83,28 @@ class MainWindow(MainUI):
         self.add_shortcut("화면 맞춤", "Ctrl+0", self.image_canvas.fit_image)
 
     def add_shortcut(self, name, key, callback):
+        """키와 콜백 함수를 입력받아 단축키를 기능과 연결합니다."""
         action = QAction(name, self)
         action.setShortcut(QKeySequence(key))
         action.triggered.connect(callback)
         self.addAction(action)
 
     def log(self, level: str, msg: str, timestamp: str | None = None) -> None:
+        """src/core/logger.py에서 선언한 로그 및 앱 하단 로그 바에 앱 로그를 기록합니다.
+
+        Args:
+            level (str): INFO, WARNING, ERROR 등 Python 로그 등급입니다.
+            msg (str): 출력할 로그 메시지입니다.
+            timestamp (str): datetime.now().strftime("%H:%M:%S") 형태로 입력합니다.
+                             입력이 없을 경우 현재 시간을 기록합니다.
+        """
         level = level.upper()
         if level in ("WARNING", "ERROR"):
             self.work_state_lbl.setText(level)
         elif self.work_state_lbl.text() in ("WARNING", "ERROR"):
             self.work_state_lbl.setText("IDLE")
         timestamp = timestamp or datetime.now().strftime("%H:%M:%S")
-        self.logger.log(logging.getLevelNamesMapping().get(level, logging.INFO), msg, stacklevel=2)
+        logger.log(logging.getLevelNamesMapping().get(level, logging.INFO), msg, stacklevel=2)
         self.log_message_lbl.setText(f"{timestamp} [{level}] {' '.join(msg.splitlines())}")
         self.log_message_lbl.setToolTip(msg)
 
@@ -106,22 +118,16 @@ class MainWindow(MainUI):
         history.append(self.labels.get(img))
         del history[:-100]
         self.redo_history.pop(img, None)
-        self.apply_edit(img, labels)
 
-    def apply_edit(self, img, labels):
-        # None은 미라벨, 빈 리스트는 정상으로 확인한 이미지입니다.
         before = Counter(cls for _, cls, _ in self.labels.get(img, []))
-        if labels is None and img not in self.label_paths:
-            self.labels.pop(img, None)
-        else:
-            self.labels[img] = labels or []
-
-        if self.labels.get(img) == self.saved_labels.get(img):
+        self.labels[img] = labels
+        if labels == self.saved_labels.get(img):
             self.modified_images.discard(img)
         else:
             self.modified_images.add(img)
 
         row = self.current_image_index
+        self.reference_count += len(self.labels.get(img, [])) - before.total()
         counts = self.update_file_row(row)
         self.update_visibility(row, before, counts)
         self.update_totals()
@@ -154,7 +160,26 @@ class MainWindow(MainUI):
             self.log("ERROR", str(exc))
             return
         target.setdefault(img, []).append(self.labels.get(img))
-        self.apply_edit(img, source[img].pop())
+        source[img].pop()
+
+        before = Counter(cls for _, cls, _ in self.labels.get(img, []))
+        # None은 미라벨, 빈 리스트는 정상으로 확인한 이미지입니다.
+        if labels is None and img not in self.label_paths:
+            self.labels.pop(img, None)
+        else:
+            self.labels[img] = labels or []
+
+        if self.labels.get(img) == self.saved_labels.get(img):
+            self.modified_images.discard(img)
+        else:
+            self.modified_images.add(img)
+
+        row = self.current_image_index
+        self.reference_count += len(self.labels.get(img, [])) - before.total()
+        counts = self.update_file_row(row)
+        self.update_visibility(row, before, counts)
+        self.update_totals()
+        self.update_navigation()
 
     def mark_normal(self):
         if self.current_image_index < 0:
@@ -179,11 +204,7 @@ class MainWindow(MainUI):
             try:
                 if stems[img.stem.casefold()] > 1:
                     raise ValueError("같은 이름의 이미지가 여러 장이라 TXT를 구분할 수 없습니다.")
-                version = path.stat().st_mtime_ns if path.exists() else None
-                if version != self.label_versions.get(img):
-                    raise ValueError("라벨 파일이 외부에서 변경되었습니다.")
                 save_labels(img, path, self.labels[img])
-                self.label_versions[img] = path.stat().st_mtime_ns
             except (OSError, ValueError) as exc:
                 errors.append(f"{img.name} · {exc}")
                 continue
@@ -238,6 +259,7 @@ class MainWindow(MainUI):
         self.prev_image_btn.setEnabled(bool(self.visible_rows) and idx > self.visible_rows[0])
         self.next_image_btn.setEnabled(bool(self.visible_rows) and idx < self.visible_rows[-1])
         self.save_labels_btn.setEnabled(bool(self.modified_images))
+        self.update_labeling_panel()
         self.rescan_files_btn.setEnabled(bool(self.image_path_le.text()))
         self.open_label_folder_btn.setEnabled(bool(count))
         self.explorer_label_folder_btn.setEnabled(bool(count))
@@ -316,35 +338,29 @@ class MainWindow(MainUI):
                 self.files_model.item(row, cls + 2).setText(str(self.totals[cls]))
         self.file_totals_lbl.setText(f"표시 {len(self.visible_rows)} / {row}장    표시 라벨 {total}개")
 
-    def on_open_project_btn(self) -> None:
-        project_yml, _ = QFileDialog.getOpenFileName(
-            self, "프로젝트 열기", str(config.PROJECTS), "YAML Files (*.yml *.yaml)"
-        )
-        if project_yml:
-            self.load_project(Path(project_yml))
-
-    def load_project(self, path: Path):
+    def on_open_project_btn(self, _project_yml: Path | None = None) -> None:
+        """프로젝트와 선택지를 검증한 뒤 화면에 적용한다."""
+        if not _project_yml:
+            selected, _ = QFileDialog.getOpenFileName(
+                self, "프로젝트 열기", str(config.PROJECTS), "YAML Files (*.yml *.yaml)"
+            )
+            if not selected:
+                return
+            _project_yml = Path(selected)
+        project_yml = Path(_project_yml)
         try:
-            with path.open("r", encoding="utf-8-sig") as f:
-                project = yaml.safe_load(f) or {}
-            project_name = project.get("project", "")
-            num_classes = project.get("num_classes", 0)
-            classes = project.get("classes", {})
-            if not isinstance(project_name, str) or not project_name.strip() or not classes:
-                raise ValueError("프로젝트 이름과 클래스를 확인하세요.")
-            if type(num_classes) is not int or num_classes <= 0:
-                raise ValueError("클래스 개수를 확인하세요.")
-            class_names = [classes[i] for i in range(num_classes)]
-            if not all(isinstance(name, str) and name.strip() for name in class_names):
-                raise ValueError("클래스 이름을 확인하세요.")
-        except (OSError, yaml.YAMLError, AttributeError, ValueError, KeyError, IndexError, TypeError) as exc:
+            project_name, class_names, combos = config.load_project(project_yml)
+            if combos or not self.training_mode_cmb.count():
+                self.setup_project_combos(combos)
+        except (OSError, yaml.YAMLError, ValueError, TypeError) as exc:
             self.log("ERROR", f"프로젝트 로드 실패 · {exc}")
             return
 
-        self.project_path = path
-        self.model_path_le.clear()
+        num_classes = len(class_names)
+        self.project_path = project_yml.resolve()
+        self.class_names = class_names
         self.project_name_lbl.setText(project_name)
-        self.project_name_lbl.setToolTip(str(path))
+        self.project_name_lbl.setToolTip(str(project_yml))
         self.class_cmb.clear()
         for class_id, name in enumerate(class_names):
             self.class_cmb.addItem(f"{class_id}: {name}")
@@ -359,25 +375,13 @@ class MainWindow(MainUI):
         self.update_file_explorer()
         self.image_canvas.set_classes(class_names)
         self.class_cmb.setCurrentIndex(0)
-        self.class_info_lbl.setText(f"총 {num_classes}개 · {', '.join(class_names)}")
+        summary = ", ".join(class_names[:3])
+        if num_classes > 3:
+            summary += f" 외 {num_classes - 3}개"
+        self.class_info_lbl.setText(f"총 {num_classes}개 · {summary}")
+        self.class_info_lbl.setToolTip("\n".join(class_names))
 
-        params = project.get("params") or {}
-        if not isinstance(params, dict):
-            params = {}
-        self.training_params = params.get("training") or {}
-        self.retraining_params = params.get("retraining") or {}
-        self.auto_labeling_params = params.get("auto_labeling") or {}
-        self.tiling_params = params.get("tiling") or {}
-
-        self.model_cmb.clear()
-        models = self.training_params.get("model") if isinstance(self.training_params, dict) else None
-        if isinstance(models, dict):
-            for name, weight in models.items():
-                self.model_cmb.addItem(str(name), str(weight or ""))
-
-        for key, spin in (("confidence", self.confidence_dsb), ("iou", self.iou_dsb)):
-            value = self.auto_labeling_params.get(key) if isinstance(self.auto_labeling_params, dict) else None
-            spin.setValue(max(0.0, min(1.0, value)) if type(value) in (int, float) else spin.minimum())
+        self.find_trained_model()
         self.log("INFO", "프로젝트 로드 완료")
 
     def on_open_image_folder_btn(self):
@@ -398,11 +402,10 @@ class MainWindow(MainUI):
         if self.image_path_le.text():
             self.load_folder(Path(self.image_path_le.text()), Path(self.label_path_le.text()))
 
-    def load_folder(self, image_dir, label_dir, labels_only=False, selected=None):
+    def load_folder(self, image_dir, label_dir, labels_only=False):
         if not self.confirm_changes():
             return
-        if selected is None and self.current_image_index >= 0:
-            selected = self.image_paths[self.current_image_index]
+        selected = self.image_paths[self.current_image_index] if self.current_image_index >= 0 else None
 
         worker = FolderWorker(image_dir, label_dir, self.image_paths if labels_only else None)
         progress = QProgressDialog("이미지 및 라벨 읽는 중…", "취소", 0, 100, self)
@@ -432,7 +435,7 @@ class MainWindow(MainUI):
         self.image_paths = worker.images
         self.label_paths = worker.paths
         self.labels = worker.labels
-        self.label_versions = worker.versions
+        self.reference_count = sum(map(len, self.labels.values()))
         # 편집 시 전체 박스 목록을 교체하므로 저장 기준은 얕은 복사로 유지합니다.
         self.saved_labels = self.labels.copy()
         self.modified_images.clear()
@@ -452,13 +455,238 @@ class MainWindow(MainUI):
         self.log("INFO", f"이미지 {len(self.image_paths)}장 · 라벨 파일 {len(self.label_paths)}개 로드 완료")
         self.show_image(self.image_paths.index(selected) if selected in self.image_paths else 0)
 
+    def find_trained_model(self) -> None:
+        """저장 폴더에서 현재 프로젝트와 클래스가 일치하는 최근 완료 모델을 찾는다."""
+        self.trained_model_path = None
+        folder = self.model_path_le.text().strip()
+        if self.project_path and folder:
+            for record in sorted(Path(folder).glob("run_*/detector.json"), reverse=True):
+                try:
+                    info = json.loads(record.read_text(encoding="utf-8"))
+                    if (info["project"] != str(self.project_path)
+                            or info["classes"] != self.class_names
+                            or info["size"] not in ("S", "M", "L")):
+                        continue
+                    for name in ("best_stg2.pth", "best_stg1.pth", "last.pth"):
+                        path = record.parent / name
+                        if path.is_file() and path.stat().st_size:
+                            self.trained_model_path = path
+                            self.trained_size = info["size"]
+                            break
+                except (OSError, ValueError, KeyError, TypeError):
+                    continue
+                if self.trained_model_path:
+                    break
+        self.update_labeling_panel()
+
+    def update_labeling_panel(self) -> None:
+        """전체 데이터 기준으로 참조 박스 수와 학습 상태를 표시한다."""
+        detector = self.trained_model_path is not None
+        self.generation_model_lbl.setText(f"RT-DETRv4-{self.trained_size}" if detector else "PET-DINO")
+        self.generation_model_lbl.setToolTip(
+            str(self.trained_model_path) if detector else "직접 그린 박스를 예시로 사용합니다."
+        )
+        action = self.start_auto_labeling_btn if detector else self.generate_initial_labels_btn
+        self._generation.setCurrentWidget(action)
+        self.generate_initial_labels_btn.setText(f"초기 라벨 후보 생성 (참조 {self.reference_count:,}개)")
+        self.review_hint_lbl.setText(f"검수 대기 {self.pending_labels_lbl.text()}")
+        self.training_hint_lbl.setText(f"이미지 {len(self.labels):,}장  ·  라벨 {self.reference_count:,}개")
+        remaining = len(self.image_paths) - len(self.labels)
+        if not self.image_paths:
+            hint = "이미지 폴더를 열어주세요."
+        elif not detector and not self.reference_count:
+            hint = "결함에 예시 박스를 먼저 그려주세요."
+        elif not remaining:
+            hint = "미라벨 이미지가 없습니다."
+        else:
+            hint = f"미라벨 이미지 {remaining:,}장"
+        self.generation_hint_lbl.setText(hint)
+        running = self.train_process.state() != QProcess.NotRunning
+        action.setEnabled(not running and remaining > 0 and (detector or self.reference_count > 0))
+        if not running:
+            previous = self.checkpoint_cmb.currentData() == "previous"
+            self.start_retrain_btn.setText("검출 모델 재학습" if previous else "검출 모델 학습")
+            self.start_retrain_btn.setEnabled(
+                bool(self.project_path and len(self.labels) >= 2 and self.reference_count)
+            )
+
+    def setup_training(self) -> None:
+        """프로젝트 YAML과 독립된 학습 설정과 실행 프로세스를 준비한다."""
+        self.train_process = QProcess(self)
+        self.train_process.setWorkingDirectory(str(config.ROOT))
+        self.train_process.setProcessChannelMode(QProcess.MergedChannels)
+        self.train_process.readyReadStandardOutput.connect(self.read_training_log)
+        self.train_process.finished.connect(self.training_finished)
+        self.train_process.errorOccurred.connect(self.training_error)
+        self.model_path_le.setText(str(config.WEIGHTS))
+        self.training_mode_cmb.currentIndexChanged.connect(self.select_training_mode)
+        self.model_path_le.editingFinished.connect(self.find_trained_model)
+        self.browse_model_folder_btn.clicked.connect(self.find_trained_model)
+        self.checkpoint_cmb.currentIndexChanged.connect(self.update_labeling_panel)
+        self.image_size_cmb.setToolTip("해상도가 높을수록 GPU 메모리 사용량이 늘어납니다.")
+
+    def setup_project_combos(self, combos: dict) -> None:
+        """선택지와 모드 파일을 먼저 검증하여 실패한 프로젝트가 기존 UI를 바꾸지 않게 한다."""
+        widgets = {
+            "model": self.model_cmb,
+            "training_mode": self.training_mode_cmb,
+            "checkpoint": self.checkpoint_cmb,
+            "image_size": self.image_size_cmb,
+        }
+        if combos.keys() - widgets.keys():
+            raise ValueError("프로젝트의 combos 항목을 확인하세요.")
+        if widgets.keys() - combos.keys():
+            # 기존 프로젝트에 없는 항목은 기본 프로젝트의 선택지를 사용한다.
+            combos = config.load_project(config.DEFAULT_PROJECT)[2] | combos
+
+        choices = config.project_choices(combos)
+        modes = {}
+        errors = {}
+        for mode in choices["training_mode"]:
+            try:
+                params = config.load_training_defaults(mode)
+                if choices["model"].keys() - params["weights"].keys():
+                    raise ValueError(f"{mode}의 모델별 가중치 설정을 확인하세요.")
+                modes[mode] = params
+            except (OSError, yaml.YAMLError, ValueError) as exc:
+                errors[mode] = str(exc)
+        default = combos["training_mode"]["default"]
+        if default in errors:
+            raise ValueError(errors[default])
+
+        self.training_modes = modes
+        for key, combo in widgets.items():
+            with QSignalBlocker(combo):
+                combo.clear()
+                for value, text in choices[key].items():
+                    combo.addItem(text, value)
+                    if key == "training_mode" and value in errors:
+                        item = combo.model().item(combo.count() - 1)
+                        item.setEnabled(False)
+                        item.setToolTip(errors[value])
+                combo.setCurrentIndex(combo.findData(combos[key]["default"]))
+        self.select_training_mode()
+
+    def select_training_mode(self) -> None:
+        """선택한 모드의 학습 설정을 다음 학습 작업에 적용한다."""
+        mode = self.training_mode_cmb.currentData()
+        self.training_params = self.training_modes[mode]
+        p = self.training_params
+        self.training_mode_cmb.setToolTip(
+            f"{p['epochs']} epochs · 최대 배치 크기 {p['batch_size']}"
+        )
+
+    def start_training(self) -> None:
+        """라벨 스냅샷을 고정하고 별도 프로세스에서 학습하거나 실행을 중단한다."""
+        process = self.train_process
+        if process.state() != QProcess.NotRunning:
+            if QMessageBox.question(self, "학습 중지", "진행 중인 학습을 중지할까요?") == QMessageBox.Yes:
+                self.training_cancelled = True
+                process.kill()
+            return
+        if not self.class_cmb.count() or len(self.labels) < 2 or not any(self.labels.values()):
+            self.log("WARNING", "프로젝트와 라벨이 있는 이미지 2장 이상, 결함 박스가 필요합니다.")
+            return
+        if self.modified_images:
+            self.log("WARNING", "변경한 라벨을 Ctrl+S로 저장한 뒤 학습을 시작하세요.")
+            return
+        folder = self.model_path_le.text().strip()
+        if not folder:
+            self.log("WARNING", "모델 저장 폴더를 선택하세요.")
+            return
+        size = self.model_cmb.currentData()
+        source = self.checkpoint_cmb.currentData()
+        checkpoint = None
+        if source == "pretrained":
+            checkpoint = config.ROOT / self.training_params["weights"][size]
+        elif source in ("previous", "custom"):
+            previous = source == "previous"
+            selected, _ = QFileDialog.getOpenFileName(
+                self, f"RT-DETRv4-{size} 시작 가중치 선택",
+                folder if previous else str(config.MODEL),
+                "학습 결과 (best_stg*.pth last.pth checkpoint*.pth)" if previous else "PyTorch (*.pth)"
+            )
+            if not selected:
+                return
+            checkpoint = Path(selected)
+            if previous:
+                try:
+                    record = (checkpoint.parent / "job.json").read_text(encoding="utf-8")
+                    prior = json.loads(record)
+                    if prior["params"].get("model_size", "S") != size or prior["classes"] != self.class_names:
+                        raise ValueError("이전 학습의 모델 크기와 클래스 구성을 확인하세요.")
+                except (OSError, KeyError, AttributeError, TypeError, ValueError) as exc:
+                    self.log("ERROR", f"이전 학습 정보 확인 실패 · {exc}")
+                    return
+        if checkpoint is not None and not checkpoint.is_file():
+            self.log("ERROR", f"가중치 파일이 없습니다. {checkpoint}")
+            return
+
+        python = Path(sys.executable)
+        if find_spec("torch") is None:
+            python = Path(self.training_params.get("fallback_python", "")).expanduser()
+            if not python.is_file():
+                self.log("ERROR", "PyTorch가 설치된 환경에서 실행하세요.")
+                return
+        self.train_run = Path(folder).resolve() / datetime.now().strftime("run_%Y%m%d_%H%M%S_%f")
+        job = {
+            "project": str(self.project_path),
+            "mode": self.training_mode_cmb.currentData(),
+            "params": dict(self.training_params, model_size=size, imgsz=self.image_size_cmb.currentData()),
+            "checkpoint_source": source,
+            "checkpoint": str(checkpoint) if checkpoint is not None else None,
+            "classes": self.class_names,
+            "folder": str(self.image_paths[0].parent.resolve()),
+            "images": {img.name: boxes for img, boxes in self.labels.items()},
+        }
+        try:
+            self.train_run.mkdir(parents=True)
+            with (self.train_run / "job.json").open("w", encoding="utf-8") as file:
+                json.dump(job, file, ensure_ascii=False)
+        except OSError as exc:
+            self.log("ERROR", f"학습 폴더 생성 실패 · {exc}")
+            return
+        self.training_cancelled = False
+        self.training_message = ""
+        self.start_retrain_btn.setText("학습 중지")
+        self._generation.currentWidget().setEnabled(False)
+        self.work_state_lbl.setText("TRAINING")
+        self.log("INFO", f"{job['mode']} 학습 준비 · {self.train_run}")
+        process.start(
+            str(python),
+            ["-X", "utf8", "-u", "-m", "src.train.train_rtdetr", str(self.train_run)],
+        )
+
+    def read_training_log(self) -> None:
+        """완성된 출력 줄에서 학습 진행률과 오류를 확인한다."""
+        while self.train_process.canReadLine():
+            line = bytes(self.train_process.readLine()).decode("utf-8", "replace").strip()
+            if line:
+                self.training_message = line
+            if line.startswith("Training progress:"):
+                self.log("INFO", line)
+
+    def training_error(self, error: QProcess.ProcessError) -> None:
+        if error == QProcess.FailedToStart:
+            self.update_labeling_panel()
+            self.log("ERROR", self.train_process.errorString())
+
+    def training_finished(self, code: int, status: QProcess.ExitStatus) -> None:
+        self.read_training_log()
+        self.find_trained_model()
+        self.work_state_lbl.setText("IDLE")
+        if self.training_cancelled:
+            self.log("WARNING", "학습을 중지했습니다.")
+        elif code or status != QProcess.NormalExit:
+            self.log("ERROR", f"학습 실패 · {self.training_message}")
+        else:
+            self.log("INFO", f"학습 완료 · {self.train_run}")
+
+
     def show_settings(self):
         dialog = QDialog(self)
         dialog.setWindowTitle("라벨링 설정")
         layout = QVBoxLayout(dialog)
-        restore = QCheckBox("시작할 때 마지막 프로젝트, 폴더와 이미지 복원")
-        restore.setChecked(self.settings.value("restore", False, type=bool))
-        layout.addWidget(restore)
         layout.addWidget(QLabel(
             "Ctrl+S   변경한 라벨 저장\n"
             "Ctrl+Z / Ctrl+Y   현재 이미지 실행 취소 / 다시 실행\n"
@@ -467,35 +695,18 @@ class MainWindow(MainUI):
             "Ctrl+F   파일명 검색      F5   재검색\n"
             "Ctrl+0   화면 맞춤      F11   전체 화면"
         ))
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(dialog.accept)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
-        if dialog.exec():
-            self.settings.setValue("restore", restore.isChecked())
-            if not restore.isChecked():
-                self.settings.remove("session")
+        dialog.exec()
         dialog.deleteLater()
 
-    def restore_session(self):
-        project = self.settings.value("session/project", "")
-        if project:
-            self.load_project(Path(project))
-        folder = self.settings.value("session/images", "")
-        if folder:
-            labels = self.settings.value("session/labels", folder)
-            selected = self.settings.value("session/selected", "")
-            self.load_folder(Path(folder), Path(labels), selected=Path(selected))
-
     def closeEvent(self, event):
+        if self.train_process.state() != QProcess.NotRunning:
+            self.log("WARNING", "학습 중에는 학습을 먼저 중지한 뒤 종료하세요.")
+            event.ignore()
+            return
         if not self.confirm_changes():
             event.ignore()
             return
-        if self.settings.value("restore", False, type=bool):
-            self.settings.setValue("session/project", str(self.project_path or ""))
-            self.settings.setValue("session/images", self.image_path_le.text())
-            self.settings.setValue("session/labels", self.label_path_le.text())
-            selected = self.image_paths[self.current_image_index] if self.current_image_index >= 0 else ""
-            self.settings.setValue("session/selected", str(selected))
-            self.settings.sync()
         super().closeEvent(event)

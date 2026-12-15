@@ -1,0 +1,12 @@
+# Project HGNetv2-S / binary / DINOv3 preset; include this from your user YAML.
+# Each file owns one configuration category. User overrides are applied afterwards.
+# __include__ is relative to this file; other paths use process cwd.
+# Native list overrides replace the entire list. Existing 200-epoch recipe is preserved.
+__include__:
+- ./defaults/model.yml
+- ./defaults/data.yml
+- ./defaults/loss.yml
+- ./defaults/optimizer.yml
+- ./defaults/runtime.yml
+- ./defaults/evaluation.yml
+- ./defaults/teacher.yml

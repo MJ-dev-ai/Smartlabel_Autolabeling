@@ -1,0 +1,17 @@
+# Paths are relative to the RT-DETR root. Weight filename is registered in index.yml.
+teacher_model:
+  type: DINOv3TeacherModel
+  dinov3_repo_path: ./dinov3
+  dinov3_weights_path: ./weights/dinov3_vitb16_pretrain_lvd1689m-73cec8be.pth
+  patch_size: 16
+  mean:
+  - 0.485
+  - 0.456
+  - 0.406
+  std:
+  - 0.229
+  - 0.224
+  - 0.225
+  dinov3_model_type: dinov3_vitb16
+HybridEncoder:
+  distill_teacher_dim: 768

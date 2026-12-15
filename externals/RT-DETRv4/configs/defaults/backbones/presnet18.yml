@@ -1,0 +1,25 @@
+# Internal backbone preset; merge after defaults.yml when selecting this backbone.
+RTv4:
+  backbone: PResNet
+PResNet:
+  depth: 18
+  variant: d
+  num_stages: 4
+  return_idx:
+  - 1
+  - 2
+  - 3
+  act: relu
+  freeze_at: -1
+  freeze_norm: true
+  pretrained: false
+  local_model_dir: ./pretrain/resnets/
+HybridEncoder:
+  in_channels:
+  - 128
+  - 256
+  - 512
+  feat_strides:
+  - 8
+  - 16
+  - 32

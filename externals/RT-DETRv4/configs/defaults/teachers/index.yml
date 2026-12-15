@@ -1,0 +1,5 @@
+default: dinov3_vitb16
+presets:
+    dinov3_vitb16:
+        config: ./dinov3_vitb16.yml
+        filename: dinov3_vitb16_pretrain_lvd1689m-73cec8be.pth

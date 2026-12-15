@@ -1,0 +1,24 @@
+# Internal backbone preset; merge after defaults.yml when selecting this backbone.
+RTv4:
+  backbone: HGNetv2
+HGNetv2:
+  name: B5
+  use_lab: true
+  return_idx:
+  - 1
+  - 2
+  - 3
+  freeze_stem_only: true
+  freeze_at: -1
+  freeze_norm: false
+  pretrained: true
+  local_model_dir: ./pretrain/hgnetv2/
+HybridEncoder:
+  in_channels:
+  - 512
+  - 1024
+  - 2048
+  feat_strides:
+  - 8
+  - 16
+  - 32

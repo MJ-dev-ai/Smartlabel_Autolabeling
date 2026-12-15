@@ -8,7 +8,6 @@ from PySide6.QtGui import QIcon, QPainter, QShortcut, QStandardItemModel
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
-    QDoubleSpinBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -19,7 +18,9 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSlider,
     QSplitter,
+    QStackedLayout,
     QTableView,
     QVBoxLayout,
     QWidget,
@@ -122,10 +123,6 @@ class MainUI(QWidget):
         self.resize(
             min(1500, available.width() - 32), min(900, available.height() - 64)
         )
-        theme = Path(__file__).with_name("smartlabel.qss")
-        self.setStyleSheet(
-            theme.read_text(encoding="utf-8").replace("ICON_DIR", ICONS.as_posix())
-        )
         self.image_canvas = ImageCanvas(self)
         root = QVBoxLayout(self)
         root.setContentsMargins(10, 10, 10, 4)
@@ -224,6 +221,10 @@ class MainUI(QWidget):
         self.image_canvas.pointer_moved.connect(self._show_pointer)
 
         self._set_object_names()
+        theme = Path(__file__).with_name("smartlabel.qss")
+        self.setStyleSheet(
+            theme.read_text(encoding="utf-8").replace("ICON_DIR", ICONS.as_posix())
+        )
 
     def _set_object_names(self) -> None:
         """공개 UI 속성의 snake_case 이름을 Qt의 camelCase 이름으로 변환합니다."""
@@ -332,68 +333,93 @@ class MainUI(QWidget):
         stack.setContentsMargins(0, 0, 0, 0)
         stack.setSpacing(10)
         (
-            self.labeling_frm,
-            self.toggle_labeling_btn,
-            self.labeling_body_wgt,
-            form,
-        ) = section("라벨링")
-        stack.addWidget(self.labeling_frm)
-        self.class_cmb = QComboBox()
-        self.class_cmb.setMinimumContentsLength(8)
-        self.class_cmb.setSizeAdjustPolicy(
-            QComboBox.AdjustToMinimumContentsLengthWithIcon
-        )
-        self.class_cmb.setPlaceholderText("클래스 선택")
-        form.addWidget(self.class_cmb)
-        self.class_info_lbl = label("총 0개", "muted")
-        self.class_info_lbl.setWordWrap(True)
-        form.addWidget(self.class_info_lbl)
-
-        (
             self.auto_labeling_frm,
             self.toggle_auto_labeling_btn,
             self.auto_labeling_body_wgt,
             form,
         ) = section("오토라벨링")
         stack.addWidget(self.auto_labeling_frm)
-        self.initial_labeling_title_lbl = label("01   초기 라벨 생성", "title")
-        form.addWidget(self.initial_labeling_title_lbl)
-        self.backbone_info_lbl = label("초기 모델 미설정", "muted")
-        form.addWidget(self.backbone_info_lbl)
-        self.generate_initial_labels_btn = button("초기 라벨 생성 시작")
-        form.addWidget(self.generate_initial_labels_btn)
-        form.addSpacing(9)
-        self.review_pending_lbl = label("02   사용자 검수   ·   0개 대기", "title")
-        form.addWidget(self.review_pending_lbl)
-        self.review_count_lbl = label("0 / 0개 처리", "muted")
-        self.review_count_lbl.setWordWrap(True)
-        form.addWidget(self.review_count_lbl)
-        self.review_pgb = QProgressBar(textVisible=False, value=0)
-        form.addWidget(self.review_pgb)
-        self.start_review_btn = button("검수 시작")
+        form.setSpacing(6)
+        self.generation_model_lbl = label("PET-DINO", "title")
+        row(form, label("후보 생성 모델", "muted"), None, self.generation_model_lbl)
+        self.generation_hint_lbl = label("이미지 폴더를 열어주세요.", "muted")
+        self.generation_hint_lbl.setWordWrap(True)
+        self.generate_initial_labels_btn = button("초기 라벨 후보 생성 (참조 0개)", accent=True)
+        self.start_auto_labeling_btn = button("오토라벨링 시작", accent=True)
+        self._generation = QStackedLayout()
+        self._generation.addWidget(self.generate_initial_labels_btn)
+        self._generation.addWidget(self.start_auto_labeling_btn)
+        form.addLayout(self._generation)
+        form.addWidget(self.generation_hint_lbl)
+        self.generate_initial_labels_btn.setEnabled(False)
+        self.start_auto_labeling_btn.setEnabled(False)
+        form.addSpacing(5)
+        self.start_review_btn = button("라벨 검수")
+        self.start_review_btn.setEnabled(False)
+        self.start_review_btn.setToolTip("생성된 후보를 검수하고 라벨을 확정합니다.")
         form.addWidget(self.start_review_btn)
-        self.review_actions_wgt = QWidget()
-        choices = QVBoxLayout(self.review_actions_wgt)
-        choices.setContentsMargins(0, 0, 0, 0)
-        choices.setSpacing(6)
-        self.approve_btn = button("승인")
-        self.reject_btn = button("반려")
-        self.skip_btn = button("보류하고 다음으로")
-        row(choices, self.approve_btn, self.reject_btn)
-        choices.addWidget(self.skip_btn)
-        form.addWidget(self.review_actions_wgt)
-        form.addSpacing(9)
-        self.retrain_title_lbl = label("03   재학습", "title")
-        form.addWidget(self.retrain_title_lbl)
-        self.model_lbl = label("검출 모델", "muted")
-        form.addWidget(self.model_lbl)
+        self.review_hint_lbl = label("검수 대기 0개", "muted")
+        form.addWidget(self.review_hint_lbl)
+        form.addSpacing(5)
+        self.start_retrain_btn = button("검출 모델 학습")
+        self.start_retrain_btn.setToolTip("저장된 라벨로 검출 모델을 학습하고 가중치를 저장합니다.")
+        form.addWidget(self.start_retrain_btn)
+        self.training_hint_lbl = label("이미지 0장  ·  라벨 0개", "muted")
+        form.addWidget(self.training_hint_lbl)
+
+        (
+            self.filter_frm,
+            self.toggle_filter_btn,
+            self.filter_body_wgt,
+            form,
+        ) = section("라벨 후보 필터")
+        stack.addWidget(self.filter_frm)
+        form.setSpacing(4)
+        self.confidence_lbl = label("Confidence")
+        self.confidence_slider = QSlider(Qt.Horizontal)
+        self.confidence_value_lbl = label("미설정")
+        self.iou_lbl = label("IoU")
+        self.iou_slider = QSlider(Qt.Horizontal)
+        self.iou_value_lbl = label("미설정")
+        for title, slider, display in (
+            (self.confidence_lbl, self.confidence_slider, self.confidence_value_lbl),
+            (self.iou_lbl, self.iou_slider, self.iou_value_lbl),
+        ):
+            title.setMinimumWidth(self.confidence_lbl.sizeHint().width())
+            slider.setAccessibleName(title.text())
+            slider.setRange(0, 100)
+            display.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            display.setMinimumWidth(display.sizeHint().width())
+            slider.valueChanged.connect(
+                lambda value, target=display: target.setText(f"{value / 100:.2f}")
+            )
+            row(form, title, slider, display).setStretch(1, 1)
+
+        (
+            self.auto_settings_frm,
+            self.toggle_auto_settings_btn,
+            self.auto_settings_body_wgt,
+            form,
+        ) = section("학습 설정")
+        stack.addWidget(self.auto_settings_frm)
+        form.setSpacing(6)
+        self.model_lbl = label("검출 모델")
         self.model_cmb = QComboBox()
-        self.model_cmb.setSizeAdjustPolicy(
-            QComboBox.AdjustToMinimumContentsLengthWithIcon
+        self.training_mode_cmb = QComboBox()
+        self.checkpoint_cmb = QComboBox()
+        self.image_size_cmb = QComboBox()
+        fields = (
+            (self.model_lbl, self.model_cmb),
+            (label("학습 모드"), self.training_mode_cmb),
+            (label("시작 가중치"), self.checkpoint_cmb),
+            (label("입력 해상도"), self.image_size_cmb),
         )
-        self.model_cmb.setAccessibleName("재학습 모델")
-        self.model_cmb.setPlaceholderText("재학습 모델 선택")
-        form.addWidget(self.model_cmb)
+        width = max(title.sizeHint().width() for title, _ in fields)
+        for title, combo in fields:
+            title.setFixedWidth(width)
+            combo.setAccessibleName(title.text())
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            row(form, title, combo).setStretch(1, 1)
         self.model_path_lbl = label("모델 저장 경로", "muted")
         form.addWidget(self.model_path_lbl)
         self.model_path_le = QLineEdit()
@@ -407,26 +433,6 @@ class MainUI(QWidget):
         self.browse_model_folder_btn.setAccessibleName("모델 저장 폴더 선택")
         self.browse_model_folder_btn.clicked.connect(self._choose_model_folder)
         row(form, self.model_path_le, self.browse_model_folder_btn).setStretch(0, 1)
-        self.start_retrain_btn = button("재학습 시작")
-        form.addWidget(self.start_retrain_btn)
-        form.addSpacing(9)
-        self.auto_labeling_title_lbl = label("04   오토라벨링", "title")
-        form.addWidget(self.auto_labeling_title_lbl)
-        self.confidence_dsb = QDoubleSpinBox()
-        self.iou_dsb = QDoubleSpinBox()
-        for spin in (self.confidence_dsb, self.iou_dsb):
-            # 유효한 임계값 0과 미설정 상태를 구분합니다.
-            spin.setSingleStep(10 ** -spin.decimals())
-            spin.setRange(-spin.singleStep(), 1)
-            spin.setSpecialValueText("미설정")
-            spin.setValue(spin.minimum())
-            spin.setFixedWidth(100)
-        self.confidence_lbl = label("Confidence")
-        row(form, self.confidence_lbl, None, self.confidence_dsb)
-        self.iou_lbl = label("IoU")
-        row(form, self.iou_lbl, None, self.iou_dsb)
-        self.start_auto_labeling_btn = button("오토라벨링 시작", accent=True)
-        form.addWidget(self.start_auto_labeling_btn)
         stack.addStretch()
         self._build_auto_results(column)
 
@@ -462,15 +468,39 @@ class MainUI(QWidget):
             self.model_path_le.setText(str(Path(folder)))
 
     def _build_explorer(self):
+        self.right_panel_wgt = QWidget()
+        self.right_panel_wgt.setMinimumWidth(245)
+        self.main_spl.addWidget(self.right_panel_wgt)
+        column = QVBoxLayout(self.right_panel_wgt)
+        column.setContentsMargins(8, 0, 0, 0)
+        column.setSpacing(10)
+        (
+            self.labeling_frm,
+            self.toggle_labeling_btn,
+            self.labeling_body_wgt,
+            form,
+        ) = section("라벨링")
+        self.labeling_frm.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        column.addWidget(self.labeling_frm)
+        self.class_cmb = QComboBox()
+        self.class_cmb.setMinimumContentsLength(8)
+        self.class_cmb.setSizeAdjustPolicy(
+            QComboBox.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.class_cmb.setPlaceholderText("클래스 선택")
+        form.addWidget(self.class_cmb)
+        self.class_info_lbl = label("총 0개", "muted")
+        self.class_info_lbl.setWordWrap(True)
+        form.addWidget(self.class_info_lbl)
+
         (
             self.explorer_frm,
             self.toggle_explorer_btn,
             self.explorer_body_wgt,
             form,
         ) = section("File Explorer")
-        self.explorer_frm.layout().setContentsMargins(8, 0, 0, 0)
-        self.main_spl.addWidget(self.explorer_frm)
-        self.explorer_frm.setMinimumWidth(245)
+        column.addWidget(self.explorer_frm, 1)
+        self.explorer_frm.layout().setAlignment(Qt.AlignTop)
         self.explorer_image_folder_btn = button("이미지 폴더")
         self.explorer_label_folder_btn = button("라벨 폴더")
         self.image_path_le = QLineEdit(readOnly=True, placeholderText="선택 안 됨")

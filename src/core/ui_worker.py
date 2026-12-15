@@ -5,7 +5,7 @@ from pathlib import Path
 from PySide6.QtCore import QThread, Signal
 
 from config.config import IMAGE_EXTENSIONS
-from src.core.dataset import load_labels
+from src.core.label_io import load_labels
 
 
 class FolderWorker(QThread):
@@ -18,7 +18,6 @@ class FolderWorker(QThread):
         self.images = images
         self.paths = {}
         self.labels = {}
-        self.versions = {}
         self.error = ""
 
     def run(self):
@@ -37,7 +36,6 @@ class FolderWorker(QThread):
                 path = self.label_dir / img.with_suffix(".txt").name
                 if path.is_file():
                     self.paths[img] = path
-                    self.versions[img] = path.stat().st_mtime_ns
                     self.labels[img] = load_labels(img, path)
                 percent = i * 100 // len(self.images)
                 if percent != previous:
