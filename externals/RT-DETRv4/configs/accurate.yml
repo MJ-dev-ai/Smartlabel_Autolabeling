@@ -1,0 +1,26 @@
+# Accurate = RT-DETRv4-L. 로드된 defaults.yml에 병합하는 모델 설정입니다.
+# Teacher는 S와 같은 DINOv3 ViT-B/16, 특징 차원 768을 사용합니다.
+# Teacher 경로/정규화/patch_size는 기본 설정을 상속합니다.
+# 학습 일정, 학습률, 입력 해상도와 데이터 설정은 defaults.yml을 따릅니다.
+# 구조 기준: 공식 configs/dfine/dfine_hgnetv2_l_coco.yml 및 base/dfine_hgnetv2.yml
+# 증류 기준: 공식 configs/rtv4/rtv4_hgnetv2_l_coco.yml
+RTv4:
+  backbone: HGNetv2
+HGNetv2:
+  name: B4
+  # 공식 L은 HGNetv2 생성자의 기본값(false)을 사용합니다.
+  use_lab: false
+HybridEncoder:
+  in_channels: [512, 1024, 2048]
+  depth_mult: 1.0
+  expansion: 1.0
+DFINETransformer:
+  num_layers: 6
+RTv4Criterion:
+  weight_dict:
+    loss_distill: 15.0
+  # 공식 L의 설정값. fit()에서 epoch 종료 시 증류 가중치를 조정합니다.
+  distill_adaptive_params:
+    rho: 2
+    delta: 0.1
+    default_weight: 15

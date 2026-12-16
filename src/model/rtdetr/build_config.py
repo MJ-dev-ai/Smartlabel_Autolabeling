@@ -46,24 +46,15 @@ Teacher 모델
 """
 from __future__ import annotations
 
-import re
-from copy import deepcopy
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field, replace
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import yaml
 
 from config.config import RTDETR
-
-if TYPE_CHECKING:
-    from faster_coco_eval import COCO
-    from torch import nn
-    from torch.amp import GradScaler
-    from torch.optim import Optimizer
-    from torch.utils.data import DataLoader, Dataset
 
 
 def _engine(module: str) -> ModuleType:
@@ -182,16 +173,6 @@ class SchedulerConfig:
 
 
 @dataclass
-class DatasetConfig:
-    """CocoDetection의 경로는 데이터셋 선택 후 지정하고 transforms는 별도 전달합니다."""
-
-    img_folder: str | None
-    ann_file: str | None
-    return_masks: bool
-    remap_mscoco_category: bool
-
-
-@dataclass
 class DataLoaderConfig:
     batch_size: int
     shuffle: bool
@@ -223,7 +204,6 @@ class CollateConfig:
 
 @dataclass
 class DataConfig:
-    dataset: DatasetConfig
     loader: DataLoaderConfig
     transforms: AugmentationConfig
     collate: CollateConfig
@@ -267,55 +247,108 @@ class RuntimeConfig:
     clip_max_norm: float
     conf_threshold: float
     iou_threshold: float
-
-
-def _load_defaults(path: Path) -> dict[str, Any]:
-    """포함 파일부터 병합하며 같은 키의 리스트는 뒤의 값으로 교체합니다."""
-    result = {}
-
-    def merge(target: dict, source: dict) -> None:
-        for key, value in source.items():
-            if isinstance(value, dict) and isinstance(target.get(key), dict):
-                merge(target[key], value)
-            else:
-                target[key] = value
-
-    def read(file: Path) -> None:
-        settings = yaml.safe_load(file.read_text(encoding="utf-8"))
-        for include in settings.pop("__include__", []):
-            read(file.parent / include)
-        merge(result, settings)
-
-    read(path)
-    return result
-
-
-def _data_config(loader: dict, remap: bool) -> DataConfig:
-    """학습과 검증의 Dataset, Compose, Collate, DataLoader 인자를 분리합니다."""
-    dataset = loader.pop("dataset")
-    transforms = dataset.pop("transforms")
-    collate = loader.pop("collate_fn")
-    for options in (loader, dataset, transforms, collate):
-        options.pop("type")
-    loader["batch_size"] = loader.pop("total_batch_size")
-    return DataConfig(
-        dataset=DatasetConfig(remap_mscoco_category=remap, **dataset),
-        loader=DataLoaderConfig(**loader),
-        transforms=AugmentationConfig(**transforms),
-        collate=CollateConfig(**collate),
-    )
+    dataset_version: int | None = None
+    validation_ratio: float = 0.2
 
 
 class RTDETRConfig:
-    """기본 설정을 읽고 요청한 객체만 생성합니다. 생성 결과는 보관하지 않습니다."""
+    """빌드 함수를 명시적으로 호출하여 Default, Fast, Accurate 설정을 구성합니다."""
 
     @classmethod
-    def build_defaults(cls, path: Path = RTDETR / "configs/defaults.yml") -> RTDETRConfig:
-        """지정한 프리셋에서 독립적인 설정 객체를 만듭니다."""
-        return cls(path)
+    def from_selection(
+        cls, mode: str = "default", model_size: str = "S", imgsz: int = 544,
+        *, classes: list[str] | None = None,
+    ) -> RTDETRConfig:
+        """모드·모델·해상도·클래스를 한 번 확정한 실행 설정을 반환합니다."""
+        mode = mode.lower()
+        if mode not in ("default", "fast", "accurate") or model_size not in ("S", "M", "L"):
+            raise ValueError("학습 모드와 모델 크기를 확인하세요.")
+        expected = {"fast": "S", "accurate": "L"}.get(mode)
+        if expected is not None and model_size != expected:
+            raise ValueError(f"{mode} 모드는 {expected} 모델을 사용합니다.")
+        if type(imgsz) is not int or imgsz < 64 or imgsz % 32:
+            raise ValueError("입력 크기는 64 이상의 32 배수여야 합니다.")
+        cfg = cls()
+        if model_size == "S":
+            cfg.build_fast_config()
+        elif model_size == "L":
+            cfg.build_accurate_config()
+        else:
+            cfg.build_default_config(RTDETR / "configs/medium.yml")
+        cfg.student.encoder.eval_spatial_size = [imgsz, imgsz]
+        cfg.student.decoder.eval_spatial_size = [imgsz, imgsz]
+        if classes is not None:
+            if not classes or not all(isinstance(name, str) and name.strip() for name in classes):
+                raise ValueError("클래스 목록을 확인하세요.")
+            cfg.student.decoder.num_classes = len(classes)
+            cfg.criterion.num_classes = len(classes)
+            cfg.postprocessor.num_classes = len(classes)
+            cfg.classes = classes.copy()
+        for split in (cfg.train, cfg.val):
+            split.collate.base_size = imgsz
+            for op in split.transforms.ops:
+                if op["type"] == "Resize":
+                    op["size"] = [imgsz, imgsz]
+                elif op["type"] == "Mosaic":
+                    op["output_size"] = imgsz // 2
+        return cfg
 
-    def __init__(self, path: Path = RTDETR / "configs/defaults.yml") -> None:
-        cfg = _load_defaults(path)
+    def build_fast_config(self, path: Path | None = None) -> RTDETRConfig:
+        """Default를 구성하고 Fast YAML의 모델 설정만 변경합니다."""
+        self.build_default_config(path)
+        with (RTDETR / "configs/fast.yml").open(encoding="utf-8") as file:
+            cfg = yaml.safe_load(file)
+        self.student.backbone_type = cfg["RTv4"]["backbone"]
+        self.student.backbone.update(cfg["HGNetv2"])
+        self.student.encoder = replace(self.student.encoder, **cfg["HybridEncoder"])
+        self.student.decoder = replace(self.student.decoder, **cfg["DFINETransformer"])
+        return self
+
+    def build_accurate_config(self, path: Path | None = None) -> RTDETRConfig:
+        """Default를 구성하고 Accurate YAML의 모델·증류 설정만 변경합니다."""
+        self.build_default_config(path)
+        with (RTDETR / "configs/accurate.yml").open(encoding="utf-8") as file:
+            cfg = yaml.safe_load(file)
+        self.student.backbone_type = cfg["RTv4"]["backbone"]
+        self.student.backbone.update(cfg["HGNetv2"])
+        self.student.encoder = replace(self.student.encoder, **cfg["HybridEncoder"])
+        self.student.decoder = replace(self.student.decoder, **cfg["DFINETransformer"])
+        self.criterion.weight_dict.update(cfg["RTv4Criterion"]["weight_dict"])
+        if self.criterion.distill_adaptive_params is not None:
+            self.criterion.distill_adaptive_params.update(
+                cfg["RTv4Criterion"]["distill_adaptive_params"]
+            )
+        return self
+
+    def build_default_config(self, path: Path | None = None) -> RTDETRConfig:
+        """기본 YAML 전체를 읽어 Config를 생성합니다. path는 기본값에 추가할 설정입니다."""
+        cfg = {}
+        files = [RTDETR / "configs/defaults.yml"]
+        if path is not None:
+            files.append(path)
+        # include 파일을 먼저 읽고 해당 파일의 설정을 덮어씁니다.
+        pending = list(reversed(files))
+        while pending:
+            source = pending.pop()
+            if isinstance(source, Path):
+                with source.open(encoding="utf-8") as file:
+                    settings = yaml.safe_load(file)
+                if not isinstance(settings, dict):
+                    raise ValueError(f"설정 YAML은 매핑이어야 합니다: {source}")
+                includes = settings.pop("__include__", [])
+                pending.append(settings)
+                pending.extend(source.parent / name for name in reversed(includes))
+                continue
+            sections = [(cfg, source)]
+            while sections:
+                target, settings = sections.pop()
+                for key, value in settings.items():
+                    if isinstance(value, dict) and isinstance(target.get(key), dict):
+                        sections.append((target[key], value))
+                    else:
+                        target[key] = value
+
+        self.classes = list(cfg.get("classes", []))
         backbone_type = cfg["RTv4"]["backbone"]
         teacher = cfg["teacher_model"]
         paths = ("dinov3_repo_path", "dinov3_weights_path", "dinov2_repo_path", "weights_path")
@@ -367,8 +400,18 @@ class RTDETRConfig:
             flat_epochs=cfg["flat_epoch"],
             no_aug_epochs=cfg["no_aug_epoch"],
         )
-        self.train = _data_config(cfg["train_dataloader"], remap)
-        self.val = _data_config(cfg["val_dataloader"], remap)
+        for split in ("train", "val"):
+            loader = cfg[f"{split}_dataloader"]
+            transforms = loader.pop("dataset")["transforms"]
+            collate = loader.pop("collate_fn")
+            for options in (loader, transforms, collate):
+                options.pop("type")
+            loader["batch_size"] = loader.pop("total_batch_size")
+            setattr(self, split, DataConfig(
+                loader=DataLoaderConfig(**loader),
+                transforms=AugmentationConfig(**transforms),
+                collate=CollateConfig(**collate),
+            ))
         self.ema = EMAConfig(**cfg["ema"])
         self.amp = AMPConfig(**cfg["scaler"])
         self.postprocessor = PostProcessorConfig(
@@ -386,157 +429,7 @@ class RTDETRConfig:
             clip_max_norm=cfg["clip_max_norm"],
             conf_threshold=cfg["val_conf_threshold"],
             iou_threshold=cfg["val_match_iou_threshold"],
+            dataset_version=cfg.get("dataset_version"),
+            validation_ratio=cfg.get("validation_ratio", 0.2),
         )
-
-    def build_backbone(self) -> nn.Module:
-        """선택한 백본을 생성하고 요청된 백본 전용 가중치를 적용합니다."""
-        backbones = _engine("backbone")
-        factory = getattr(backbones, self.student.backbone_type)
-        options = deepcopy(self.student.backbone)
-        if factory is not backbones.HGNetv2 or not options.get("pretrained"):
-            return factory(**options)
-
-        # 원본 HGNetv2 다운로드는 분산 프로세스 그룹이 이미 있다고 가정합니다.
-        options["pretrained"] = False
-        backbone = factory(**options)
-        url = factory.arch_configs[options["name"]]["url"]
-        directory = Path(options.get("local_model_dir", "weight/hgnetv2"))
-        torch = import_module("torch")
-        weights = torch.hub.load_state_dict_from_url(
-            url, model_dir=str(directory), map_location="cpu", weights_only=True
-        )
-        backbone.load_state_dict(weights)
-        return backbone
-
-    def build_encoder(self) -> nn.Module:
-        """Teacher를 끈 경우 증류용 투영 레이어를 생성하지 않습니다."""
-        options = asdict(self.student.encoder)
-        if not self.common.use_teacher:
-            options["distill_teacher_dim"] = 0
-        return _engine("rtv4").HybridEncoder(**options)
-
-    def build_decoder(self) -> nn.Module:
-        """현재 설정으로 검출 디코더를 생성합니다."""
-        return _engine("rtv4").DFINETransformer(**asdict(self.student.decoder))
-
-    def build_model(self) -> nn.Module:
-        """새 검출 모델을 조립합니다. 전체 체크포인트 적용은 호출자가 담당합니다."""
-        return _engine("rtv4").RTv4(
-            backbone=self.build_backbone(),
-            encoder=self.build_encoder(),
-            decoder=self.build_decoder(),
-        )
-
-    def build_teacher(self) -> nn.Module | None:
-        """증류를 사용할 때만 Teacher의 가중치를 로드합니다."""
-        if not self.common.use_teacher:
-            return None
-        factories = {
-            "DINOv3TeacherModel": "rtv4.dinov3_teacher",
-            "DINOv2TeacherModel": "rtv4.dinov2_teacher",
-        }
-        name = self.common.teacher_type
-        factory = getattr(_engine(factories[name]), name)
-        return factory(**deepcopy(self.teacher)).eval()
-
-    def build_matcher(self) -> nn.Module:
-        """검출 결과와 정답의 매칭 비용을 설정합니다."""
-        return _engine("rtv4").HungarianMatcher(**asdict(self.matcher))
-
-    def build_criterion(self) -> nn.Module:
-        """새 Matcher와 현재 사용할 손실 함수들을 구성합니다."""
-        options = asdict(self.criterion)
-        if not self.common.use_teacher:
-            options["losses"] = [k for k in options["losses"] if k != "distill"]
-            options["distill_adaptive_params"] = None
-        return _engine("rtv4").RTv4Criterion(matcher=self.build_matcher(), **options)
-
-    def build_optimizer(self, model: nn.Module) -> Optimizer:
-        """학습 가능한 파라미터에 YAML 정규식 그룹을 적용하고 나머지는 기본값을 씁니다."""
-        remaining = {k: p for k, p in model.named_parameters() if p.requires_grad}
-        if not remaining:
-            raise ValueError("학습 가능한 파라미터가 없습니다.")
-        groups = []
-        for group in deepcopy(self.common.optimizer_groups):
-            pattern = re.compile(group.pop("params"))
-            names = [k for k in remaining if pattern.search(k)]
-            if names:
-                groups.append(dict(group, params=[remaining.pop(k) for k in names]))
-        if remaining:
-            groups.append({"params": list(remaining.values())})
-        factory = getattr(_engine("optim.optim"), self.common.optimizer_type)
-        return factory(groups, **deepcopy(self.optimizer))
-
-    def build_scheduler(
-        self, optimizer: Optimizer, iter_per_epoch: int
-    ) -> Any:
-        """실제 배치 수를 기준으로 FlatCosine 학습률 스케줄러를 생성합니다."""
-        if iter_per_epoch < 1:
-            raise ValueError("학습에 사용할 배치가 없습니다.")
-        for group in optimizer.param_groups:
-            group.setdefault("initial_lr", group["lr"])
-        return _engine("optim.lr_scheduler").FlatCosineLRScheduler(
-            optimizer, iter_per_epoch=iter_per_epoch, **vars(self.scheduler)
-        )
-
-    def build_ema(self, model: nn.Module) -> Any:
-        """현재 검출 모델에서 EMA 사본을 생성합니다."""
-        if not self.common.use_ema:
-            return None
-        return _engine("optim.ema").ModelEMA(model, **vars(self.ema))
-
-    def build_scaler(self) -> GradScaler | None:
-        """AMP 비활성화 시 학습 루프에 전달할 None을 반환합니다."""
-        if not self.amp.enabled:
-            return None
-        return import_module("torch").amp.GradScaler("cuda", **vars(self.amp))
-
-    def build_postprocessor(self) -> nn.Module:
-        """검증과 추론에 사용할 후처리 객체를 생성합니다."""
-        return _engine("rtv4").PostProcessor(**vars(self.postprocessor))
-
-    def build_evaluator(self, coco_gt: COCO) -> Any:
-        """파일 또는 메모리에서 준비한 검증용 COCO 정답 객체를 받습니다."""
-        return _engine("data").CocoEvaluator(coco_gt, **asdict(self.evaluator))
-
-    def _split(self, split: str) -> DataConfig:
-        if split not in ("train", "val"):
-            raise ValueError("split은 train 또는 val이어야 합니다.")
-        return self.train if split == "train" else self.val
-
-    def build_transforms(self, split: str = "train") -> nn.Module:
-        """YAML에 지정한 순서로 변환 객체를 생성합니다."""
-        transforms = _engine("data.transforms")
-        options = asdict(self._split(split).transforms)
-        ops = []
-        for spec in options.pop("ops"):
-            factory = getattr(transforms, spec.pop("type"))
-            ops.append(factory(**spec))
-        return transforms.Compose(ops=ops, **options)
-
-    def build_collate(self, split: str = "train") -> Any:
-        """배치마다 적용할 이미지 결합 및 증강을 구성합니다."""
-        options = asdict(self._split(split).collate)
-        return _engine("data").BatchImageCollateFunction(**options)
-
-    def build_dataset(self, split: str = "train") -> Dataset:
-        """선택한 분할의 이미지 폴더와 COCO 주석 경로로 Dataset을 생성합니다."""
-        options = self._split(split).dataset
-        if not options.img_folder or not options.ann_file:
-            raise ValueError(f"{split}.dataset의 img_folder와 ann_file을 지정하세요.")
-        return _engine("data").CocoDetection(
-            transforms=self.build_transforms(split), **vars(options)
-        )
-
-    def build_dataloader(
-        self, dataset: Dataset | None = None, *, split: str = "train"
-    ) -> DataLoader:
-        """외부 Dataset을 받거나 지정한 분할의 COCO Dataset을 새로 구성합니다."""
-        options = self._split(split).loader
-        if dataset is None:
-            dataset = self.build_dataset(split)
-        loader = _engine("data").DataLoader(
-            dataset, collate_fn=self.build_collate(split), **vars(options)
-        )
-        loader.shuffle = options.shuffle
-        return loader
+        return self

@@ -1,0 +1,15 @@
+# Fast = RT-DETRv4-S. 로드된 defaults.yml에 병합하는 모델 설정입니다.
+# Teacher는 기본 DINOv3 ViT-B/16, 특징 차원 768, loss_distill=5를 유지합니다.
+# 학습 일정, 학습률, 입력 해상도와 데이터 설정은 defaults.yml을 따릅니다.
+# 구조 기준: configs/dfine/dfine_hgnetv2_s_coco.yml (공식 RT-DETRv4)
+RTv4:
+  backbone: HGNetv2
+HGNetv2:
+  name: B0
+  use_lab: true
+HybridEncoder:
+  in_channels: [256, 512, 1024]
+  depth_mult: 0.34
+  expansion: 0.5
+DFINETransformer:
+  num_layers: 3

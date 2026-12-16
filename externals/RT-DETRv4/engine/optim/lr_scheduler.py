@@ -23,7 +23,7 @@ def flat_cosine_schedule(total_iter, warmup_iter, flat_iter, no_aug_iter, curren
     Returns:
         float: Calculated learning rate.
     """
-    if current_iter <= warmup_iter:
+    if warmup_iter > 0 and current_iter <= warmup_iter:
         return init_lr * (current_iter / float(warmup_iter)) ** 2
     elif warmup_iter < current_iter <= flat_iter:
         return init_lr

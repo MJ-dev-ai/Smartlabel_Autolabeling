@@ -34,7 +34,7 @@ def _compute_encoder_transformer_grad_percentage(model: torch.nn.Module) -> floa
         val = grad.detach().abs().sum().item()
         total_l1 += val
         # Support both DDP ('module.') and non-DDP naming
-        if name.startswith('module.encoder.encoder'):
+        if name.removeprefix('module.').startswith('encoder.encoder'):
             enc_l1 += val
     if total_l1 <= 0.0 or not math.isfinite(total_l1):
         return 0.0
@@ -68,6 +68,7 @@ def train_one_epoch(self_lr_scheduler, lr_scheduler, model: torch.nn.Module, cri
     cur_iters = epoch * len(data_loader)
 
     teacher_model = kwargs.get('teacher_model', None)
+    should_stop = kwargs.get('should_stop')
     autocast_device_type = device.type if isinstance(device, torch.device) else torch.device(device).type
 
     # Keep one progress line per epoch; redirected logs get only the summary.
@@ -78,6 +79,10 @@ def train_one_epoch(self_lr_scheduler, lr_scheduler, model: torch.nn.Module, cri
         console_file=console_file,
     ) as progress:
         for i, (samples, targets) in enumerate(progress):
+            if should_stop is not None and should_stop():
+                raise InterruptedError('학습이 취소되었습니다.')
+            if self_lr_scheduler:
+                optimizer = lr_scheduler.step(cur_iters + i, optimizer)
             samples = samples.to(device)
             targets = [{k: v.to(device) for k, v in t.items()} for t in targets]
             global_step = epoch * len(data_loader) + i
@@ -149,9 +154,7 @@ def train_one_epoch(self_lr_scheduler, lr_scheduler, model: torch.nn.Module, cri
             if ema is not None:
                 ema.update(model)
 
-            if self_lr_scheduler:
-                optimizer = lr_scheduler.step(cur_iters + i, optimizer)
-            else:
+            if not self_lr_scheduler:
                 if lr_warmup_scheduler is not None:
                     lr_warmup_scheduler.step()
 
@@ -202,10 +205,10 @@ def _target_boxes_in_original_size(target):
 
     canvas_size = getattr(target["boxes"], "canvas_size", None)
     if canvas_size is None:
-        canvas_size = target.get("size", target["orig_size"])
+        canvas_size = target.get("size", (target["orig_size"][1], target["orig_size"][0]))
 
     canvas_h, canvas_w = (float(canvas_size[0]), float(canvas_size[1]))
-    orig_h, orig_w = (float(target["orig_size"][0]), float(target["orig_size"][1]))
+    orig_w, orig_h = (float(target["orig_size"][0]), float(target["orig_size"][1]))
     scale = boxes.new_tensor([orig_w / canvas_w, orig_h / canvas_h,
                               orig_w / canvas_w, orig_h / canvas_h])
     return boxes * scale
@@ -219,7 +222,7 @@ def _targets_for_validation_loss(targets):
         boxes = target["boxes"].detach().as_subclass(torch.Tensor)
         canvas_size = getattr(target["boxes"], "canvas_size", None)
         if canvas_size is None:
-            canvas_size = target.get("size", target["orig_size"])
+            canvas_size = target.get("size", (target["orig_size"][1], target["orig_size"][0]))
         canvas_h, canvas_w = (float(canvas_size[0]), float(canvas_size[1]))
         boxes = box_convert(boxes, in_fmt="xyxy", out_fmt="cxcywh")
         boxes = boxes / boxes.new_tensor([canvas_w, canvas_h, canvas_w, canvas_h])
@@ -281,6 +284,7 @@ def evaluate(
     iou_threshold=0.5,
     console_file=None,
     report_predictions=None,
+    should_stop=None,
 ):
     """Evaluate once; optionally retain detached CPU predictions for a final report.
 
@@ -310,6 +314,8 @@ def evaluate(
         console_file=console_file,
     ) as progress:
         for i, (samples, targets) in enumerate(progress):
+            if should_stop is not None and should_stop():
+                raise InterruptedError('검증이 취소되었습니다.')
             samples = samples.to(device)
             targets = [{k: v.to(device) for k, v in t.items()} for t in targets]
 

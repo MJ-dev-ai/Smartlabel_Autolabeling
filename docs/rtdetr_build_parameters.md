@@ -7,12 +7,12 @@ RT-DETRv4를 직접 빌드하려면 다음 객체의 파라미터가 필요합�
 3. 옵티마이저 — AdamW
 4. 학습률 스케줄러 — FlatCosineLRScheduler
 5. 지식 증류용 Teacher — DINOv3TeacherModel
-6. 데이터 공급 — Compose, CocoDetection, BatchImageCollateFunction, DataLoader
+6. 데이터 공급 — DatasetBank, LabelingDataset, Compose, BatchImageCollateFunction, DataLoader
 7. 학습 보조 객체 — ModelEMA, GradScaler
 8. 검출 후처리 — PostProcessor
 9. 검증 지표 계산 — CocoEvaluator
 
-아래 값은 [엔진 기본 설정](../externals/RT-DETRv4/configs/defaults.yml)과 [앱 학습 설정](../config/default.yml)을 기준으로 정리했습니다. **사용자 설정**은 직접 변경하도록 권장하는 항목입니다. **자동 결정**은 다른 설정이나 생성한 객체에서 얻으므로 별도로 입력받을 필요가 없습니다.
+아래 값은 [엔진 기본 설정](../externals/RT-DETRv4/configs/defaults.yml)과 [모델별 설정](rtdetr_api.md)을 기준으로 정리했습니다. **사용자 설정**은 직접 변경하도록 권장하는 항목입니다. **자동 결정**은 다른 설정이나 생성한 객체에서 얻으므로 별도로 입력받을 필요가 없습니다.
 
 ## 1. 검출 모델
 
@@ -135,7 +135,7 @@ DINOv2는 생성자가 있으나 기본 프리셋에는 없습니다. Teacher의
 | 객체 | 설정할 값 | 실행 시 받는 값 |
 |---|---|---|
 | Compose | `policy`의 `name`, `epoch`, `ops`와 `mosaic_prob` | 순서대로 구성한 변환 목록 `ops` |
-| CocoDetection | `return_masks`, `remap_mscoco_category` | 이미지 폴더 `img_folder`, 분할별 주석 `ann_file`, `transforms` |
+| LabelingDataset | Bank의 `dataset_version` | 이미지 경로·라벨 스냅샷, `transforms` |
 | BatchImageCollateFunction | `base_size`, `base_size_repeat`, `stop_epoch`, `ema_restart_decay`, `mixup_prob`, `mixup_epochs` | 기준 크기는 입력 해상도와 공유 |
 | DataLoader | `batch_size`, `shuffle`, `num_workers`, `drop_last`, 필요 시 `pin_memory`, `persistent_workers`, `prefetch_factor` | `dataset`, `collate_fn` |
 

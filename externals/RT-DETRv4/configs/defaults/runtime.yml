@@ -21,3 +21,5 @@ seed: 42
 resume: null
 tuning: null
 last_epoch: -1
+dataset_version: null
+validation_ratio: 0.2
