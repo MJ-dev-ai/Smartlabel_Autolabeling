@@ -28,9 +28,12 @@ class MainWindow(MainUI):
     step_requested = Signal(AutolabelSequence)
     review_finished = Signal()
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, sample: bool = False) -> None:
         super().__init__(parent)
 
+        self.sample = sample
+        self.sample_labels_dir = None
+        self.dataset_version = 0
         self.image_paths: list[Path] = []
         self.label_paths: dict[Path, Path] = {}
         self.labels: dict[Path, list[Label]] = {}
@@ -53,7 +56,15 @@ class MainWindow(MainUI):
         self.set_input_controls_enabled(True)
         self.setup_training_ui()
         self.filter_files()
-        self.on_open_project_btn(_project_yml=config.DEFAULT_PROJECT)
+        self.start_review_btn.setText("검수 시작 · 전체 승인")
+        self.start_review_btn.setToolTip("이번 회차 후보를 모두 승인합니다. 검출이 없는 이미지는 정상으로 확정합니다.")
+        if sample:
+            self.setWindowTitle("버전 관리 샘플 · 로컬 경량 검출기")
+            self.image_canvas.labelable = False
+            self.model_path_le.setText(str(config.OUTPUT / "metal_versions"))
+            self.on_open_project_btn(_project_yml=config.PROJECTS / "metal_versions.yml")
+        else:
+            self.on_open_project_btn(_project_yml=config.DEFAULT_PROJECT)
 
     def connect_ui(self) -> None:
         """UI의 Signal 및 ImageCanvas의 Signal을 연결합니다."""
@@ -196,7 +207,7 @@ class MainWindow(MainUI):
         self.update_navigation()
 
     def mark_normal(self):
-        if self.current_image_index < 0:
+        if self.sample or self.current_image_index < 0:
             return
         img = self.image_paths[self.current_image_index]
         if self.labels.get(img):
@@ -470,8 +481,10 @@ class MainWindow(MainUI):
         self.show_image(self.image_paths.index(selected) if selected in self.image_paths else 0)
 
     def set_input_controls_enabled(self, enabled: bool) -> None:
-        for widget in (self.auto_settings_frm, self.filter_frm,
-                       self.open_project_btn, self.open_image_folder_btn, self.explorer_image_folder_btn):
+        self.filter_frm.setEnabled(enabled)
+        enabled = enabled and not self.sample
+        for widget in (self.auto_settings_frm, self.open_project_btn,
+                       self.open_image_folder_btn, self.explorer_image_folder_btn):
             widget.setEnabled(enabled)
         self.rescan_files_btn.setEnabled(enabled and bool(self.image_path_le.text()))
         self.open_label_folder_btn.setEnabled(enabled and bool(self.image_paths))
@@ -497,6 +510,19 @@ class MainWindow(MainUI):
         if self.work_state_lbl.text() == "AUTO_LABELING":
             self.log("INFO", f"라벨 후보 {count} 생성 완료")
 
+    def apply_review(self, approved: dict[Path, list[Label]], version: int) -> None:
+        self.dataset_version = version
+        self.labels.update(approved)
+        if not self.sample:
+            self.modified_images.update(approved)
+        self.reference_count = sum(map(len, self.labels.values()))
+        self.predictions.clear()
+        self.pending_labels_lbl.setText("0개")
+        self.update_file_explorer()
+        if approved:
+            self.show_image(self.image_paths.index(next(iter(approved))))
+        self.log("INFO", f"V{version} 검수 완료 · 신규 {len(approved)}장 · 누적 {len(self.labels)}장")
+
     def show_training_result(self, info: dict) -> None:
         previous = info["previous_score"]
         comparison = f" · 이전 모델 {previous:.4f}" if previous is not None else ""
@@ -507,12 +533,14 @@ class MainWindow(MainUI):
         """저장 폴더에서 현재 프로젝트와 클래스가 일치하는 최근 완료 모델을 찾는다."""
         self.trained_model_path = None
         self.trained_model_info = {}
+        self.sample_labels_dir = None
         folder = self.model_path_le.text().strip()
         if self.project_path and folder:
             for record in sorted(Path(folder).glob("run_*/detector.json"), reverse=True):
                 try:
                     info = json.loads(record.read_text(encoding="utf-8"))
-                    if (info["project"] != str(self.project_path)
+                    if (info.get("sample", False) != self.sample
+                            or info["project"] != str(self.project_path)
                             or info["classes"] != self.class_names
                             or info["size"] not in ("S", "M", "L")):
                         continue
@@ -534,12 +562,19 @@ class MainWindow(MainUI):
                         if path.is_file() and path.stat().st_size:
                             self.trained_model_path = path
                             self.trained_model_info = info
+                            if self.sample:
+                                self.sample_labels_dir = record.parent / "labels"
                             self.trained_size = info["size"]
                             break
                 except (OSError, ValueError, KeyError, TypeError):
                     continue
                 if self.trained_model_path:
                     break
+        self.dataset_version = self.trained_model_info.get("dataset_version", 0)
+        if self.sample_labels_dir and self.image_paths:
+            self.label_path_le.setText(str(self.sample_labels_dir))
+            self.label_paths = {img: self.sample_labels_dir / img.with_suffix(".txt").name for img in self.labels}
+            self.saved_labels = self.labels.copy()
         self.update_labeling_panel()
 
     def update_labeling_panel(self) -> None:
@@ -553,6 +588,9 @@ class MainWindow(MainUI):
             self.step_requested.emit(step.IDLE)
         detector = self.trained_model_path is not None
         self.generation_model_lbl.setText(f"RT-DETRv4-{self.trained_size}" if detector else "PET-DINO")
+        if self.sample:
+            best = self.trained_model_info.get("best_version")
+            self.generation_model_lbl.setText(f"샘플 · Best V{best}" if detector else "샘플 · 초기 검출")
         self.generation_model_lbl.setToolTip(
             str(self.trained_model_path) if detector else "직접 그린 박스를 예시로 사용합니다."
         )
@@ -560,7 +598,7 @@ class MainWindow(MainUI):
         self._generation.setCurrentWidget(action)
         self.generate_initial_labels_btn.setText("초기 라벨 후보 생성")
         self.review_hint_lbl.setText(f"검수 대기 {self.pending_labels_lbl.text()}")
-        self.training_hint_lbl.setText(f"이미지 {len(self.labels):,}장  ·  라벨 {self.reference_count:,}개")
+        self.training_hint_lbl.setText(f"V{self.dataset_version} · 확정 {len(self.labels):,}장 · 라벨 {self.reference_count:,}개")
         remaining = len(self.image_paths) - len(self.labels)
         if not self.project_path:
             hint = "프로젝트를 열어주세요."
@@ -572,6 +610,9 @@ class MainWindow(MainUI):
             hint = "미라벨 이미지가 없습니다."
         else:
             hint = f"미라벨 이미지 {remaining:,}장"
+            if self.sample:
+                from app.sample_data import ROUND_SIZE
+                hint += f" · 무작위 {min(remaining, ROUND_SIZE)}장"
         self.generation_hint_lbl.setText(hint)
         self.cancel_pipeline_action.setEnabled(step.FINISH in enabled)
         self.generate_initial_labels_btn.setEnabled(remaining > 0 and not detector and step.PROMPT_GENERATE in enabled)
@@ -579,6 +620,8 @@ class MainWindow(MainUI):
         self.start_review_btn.setEnabled(step.REVIEW in enabled)
         previous = self.checkpoint_cmb.currentData() == "previous"
         self.start_retrain_btn.setText("검출 모델 재학습" if previous else "검출 모델 학습")
+        if self.sample:
+            self.start_retrain_btn.setText(f"V{self.dataset_version} 샘플 학습")
         self.start_retrain_btn.setEnabled(step.TRAIN in enabled)
         self.start_retrain_btn.setToolTip("검수를 마친 데이터셋으로 학습합니다.")
 

@@ -2,7 +2,7 @@
 
 산업용 검사 이미지에서 결함 후보를 찾고, 작업자가 검수한 라벨로 검출 모델을 반복 학습하는 오토라벨링 도구입니다. **PET-DINO**에 소수의 라벨링 예시를 제공해 초기 후보를 만들고, 검수한 데이터로 **RT-DETRv4**를 학습해 다음 이미지의 결함 위치와 종류를 예측합니다.
 
-> **개발 현황** · 초기 후보 생성, RT-DETRv4 학습·검증·추론, 회차별 모델 선택을 작업 스레드에 연결했습니다. 기본 앱에서는 후보 개수와 진행률을 볼 수 있습니다. 검수 화면은 아직 미구현이며 검수 완료 신호가 있어야 학습할 수 있습니다.
+> **개발 현황** · 초기 후보 생성, 학습·검증·추론, 회차별 모델 선택을 작업 스레드에 연결했습니다. 현재 **검수 시작 · 전체 승인**을 누르면 해당 회차의 후보를 모두 승인하고 검출이 없는 이미지는 정상으로 확정합니다. 개별 검수 화면은 아직 미구현입니다.
 
 ## 1. 오토라벨링 개요
 
@@ -140,18 +140,54 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe run.py
 ```
 
-모델 개발 환경까지 구성하려면 같은 가상환경에서 아래 명령을 실행합니다. [requirements.txt](requirements.txt)에 CUDA 12.8용 PyTorch와 torchvision이 포함되어 있습니다.
+모델 개발 환경에는 CUDA 12.8용 PyTorch와 PET-DINO용 MMCV 연산이 필요합니다. 프로젝트의 `.mmcv-build/wheels/`에 현재 Python, PyTorch, CUDA 및 GPU에 맞는 MMCV wheel이 있으면 아래 설치 명령만 실행합니다.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
+처음 설치할 때 호환 wheel이 없으면 먼저 MSVC 14.44 x64 개발자 PowerShell에서 CUDA Toolkit 12.8을 선택하고 아래 명령으로 wheel을 만듭니다. `CUDA_HOME`, `CUDA_PATH`, `PATH`가 같은 Toolkit을 가리키는지 확인합니다. 빌드는 현재 GPU를 기준으로 진행됩니다.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install --extra-index-url https://download.pytorch.org/whl/cu128 torch==2.8.0+cu128 numpy==2.2.6 opencv-python-headless==4.11.0.86
+.\.venv\Scripts\python.exe tools/build_mmcv.py
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+빌드 스크립트는 MMCV 2.1.0의 소스 사본에서 Python 3.13 버전 판독 코드를 수정하고 빌드 전용 setuptools를 사용합니다. `.mmcv-build/`는 Git에 포함되지 않습니다.
+
+### 버전 관리 샘플
+
+모델 실행 환경을 구성한 뒤 프로젝트 루트에서 실행합니다.
+
+```powershell
+.\.venv\Scripts\python.exe run.py --sample
+```
+
+처음 실행하면 `datasets/metal_versions`에 합성 금속 이미지 500장을 생성합니다.
+`initial`에는 무작위로 뽑은 20장의 라벨이 있고, `truth`에는 비교용 정답이 있습니다.
+샘플 검출기는 `truth`를 읽지 않습니다.
+
+1. **초기 라벨 후보 생성**을 누르면 미라벨 이미지 중 무작위로 80장을 처리합니다.
+2. **검수 시작 · 전체 승인**을 누르면 80장이 확정되고 V1의 누적 데이터가 100장이 됩니다.
+3. **V1 샘플 학습**을 누르면 학습·검증 분할과 라벨, 가중치, 회차별 결과를 저장합니다.
+4. **오토라벨링 시작 → 검수 시작 · 전체 승인 → 샘플 학습**을 반복합니다. 누적 수는 180장, 260장, 340장, 420장, 500장으로 늘어납니다.
+
+앱을 다시 열면 마지막으로 **학습이 완료된** 회차에서 이어집니다.
+`output/metal_versions/run_*/detector.json`의 `reviewed_images`는 이번에 처리한 이미지이고
+`split`은 누적 학습·검증 분할입니다. `labels` 폴더에 해당 회차의 YOLO 라벨이 있습니다.
+샘플에서는 외부 가중치가 필요 없는 OpenCV 기반 경량 검출기를 사용합니다.
+자동 승인한 라벨을 기준으로 계산한 점수이므로 PET-DINO나 RT-DETRv4의 성능을 나타내지 않습니다.
+
 ### 자동 라벨 후보 생성
 
 1. 프로젝트와 이미지 폴더를 열고 한 장 이상에 참조 박스를 그립니다. 참조 박스가 있는 첫 이미지와 그 이미지의 박스들을 사용합니다.
-2. PET-DINO 추론에는 호환되는 MMCV와 MMEngine 환경이 필요합니다. 기본 경로인 `model/weights/pet_dino.pth`와 `externals/PET-DINO/pretrained/bert-base-uncased/`가 없으면 초기 후보 생성 시 파일과 폴더를 선택합니다.
+2. PET-DINO 추론에는 호환되는 MMCV와 MMEngine 환경이 필요합니다. 기본 경로인 `assets/models/pet_dino.pth`와 `assets/models/bert-base-uncased/`가 없으면 초기 후보 생성 시 파일과 폴더를 선택합니다.
 3. Confidence로 최소 신뢰도를, IoU로 같은 클래스의 중복 박스 제거 기준을 지정합니다. 미라벨 이미지만 처리하며 후보는 메모리에 보관합니다. 빈 TXT가 있는 정상 이미지와 기존 라벨은 유지합니다.
 4. 모델 저장 폴더에 같은 프로젝트와 클래스의 완료 기록이 있으면 해당 기록에서 선택한 RT-DETRv4 가중치로 추론합니다.
+5. 일반 모드에서는 남은 미라벨 이미지 전체를 처리합니다. **검수 시작 · 전체 승인**을 누르면 후보가 바로 확정됩니다. 일반 모드의 확정 라벨은 **저장**을 눌러 TXT 파일에 기록합니다.
+
+**Default · M · 사전 학습 모델**을 선택하면 `assets/models/RTv4-M-hgnet.pth`가 있을 때 학습 초기화에 사용합니다. COCO와 프로젝트의 클래스 수가 다르면 크기가 일치하는 파라미터만 가져옵니다. 학습 결과의 기본 저장 위치는 `model/weights/`입니다.
 
 ### 수동 라벨링
 

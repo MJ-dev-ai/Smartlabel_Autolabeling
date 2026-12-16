@@ -29,6 +29,7 @@ desktop.ini
 /output/
 /runs/
 /model/weights/
+/assets/models/
 *.pt
 *.pth
 *.ckpt

@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from math import isfinite
 from pathlib import Path
+from random import choice, sample
 from threading import Lock
 from typing import TYPE_CHECKING
 
@@ -90,6 +91,7 @@ class AutolabelPipeline(QObject):
     error_occurred = Signal(str)
     progress_changed = Signal(int, int)
     predictions_ready = Signal(object)
+    review_completed = Signal(object, int)
     training_finished = Signal(object)
 
     def __init__(self, actions: dict[AutolabelSequence, Callable[..., None]] | None = None) -> None:
@@ -100,6 +102,8 @@ class AutolabelPipeline(QObject):
         self.active_step: AutolabelSequence | None = None
 
         self.bank: DatasetBank | None = None
+        self.pending_labels: dict[Path, list[Label]] = {}
+        self.reviewed_images: list[Path] = []
         self.pet_dino: PETDINO | None = None
         self.detector: RTDETRv4 | None = None
         self.best_version: int | None = None  # 현재 선택된 최고 모델 버전
@@ -158,6 +162,8 @@ class AutolabelPipeline(QObject):
                 self.step_started.emit(step)
 
             if step in (S.IDLE, S.FINISH):
+                self.pending_labels.clear()
+                self.reviewed_images.clear()
                 self.bank = self.pet_dino = self.detector = None
                 self.best_version = self.best_score = None
 
@@ -175,9 +181,10 @@ class AutolabelPipeline(QObject):
                 from PIL import Image
 
                 self.pet_dino = model
-                reference = next((record for record in self.bank.records if record.labels), None)
-                if reference is None:
+                references = [record for record in self.bank.records if record.labels]
+                if not references:
                     raise ValueError("초기 라벨이 있는 참조 이미지가 필요합니다.")
+                reference = choice(references) if options.get("round_size") else references[0]
                 with Image.open(reference.image_path) as image:
                     prompt_image = image.convert("RGB")
                 prompt_labels = reference.labels.copy()
@@ -239,8 +246,14 @@ class AutolabelPipeline(QObject):
         from torchvision.ops import batched_nms, clip_boxes_to_image
 
         targets = [(i, r) for i, r in enumerate(self.bank.records) if not r.labels and not r.is_normal]
+        if options.get("round_size"):
+            targets = sample(targets, min(options["round_size"], len(targets)))
+        if not targets:
+            raise ValueError("추론할 미라벨 이미지가 없습니다.")
+        pending = {}
         predictions = []
         for n, (idx, record) in enumerate(targets, 1):
+            labels = pending[record.image_path] = []
             with Image.open(record.image_path) as image:
                 result = model.predict(images=image.convert("RGB"), confidence=options["confidence"], **inputs)[0]
                 boxes = clip_boxes_to_image(result["boxes"].float(), (image.height, image.width))
@@ -252,8 +265,11 @@ class AutolabelPipeline(QObject):
                 if not 0 <= class_id < len(options["classes"]):
                     raise ValueError(f"프로젝트에 없는 클래스 ID입니다: {class_id}")
                 if right > x and bottom > y:
-                    predictions.append(Prediction(idx, class_id, (x, y, right - x, bottom - y), float(scores[i])))
+                    bbox = (x, y, right - x, bottom - y)
+                    predictions.append(Prediction(idx, class_id, bbox, float(scores[i])))
+                    labels.append((len(labels), class_id, bbox))
             self.progress_changed.emit(n, len(targets))
+        self.pending_labels = pending
         self.predictions_ready.emit(predictions)
 
     def save_training_result(self, version: int, previous_score: float | None, options: dict) -> None:
@@ -275,6 +291,8 @@ class AutolabelPipeline(QObject):
 
         info = dict(
             project=options["project"], classes=options["classes"], size=size,
+            sample=bool(options.get("sample_model")),
+            reviewed_images=[str(path) for path in self.reviewed_images],
             dataset_version=version, split=self.bank.split_paths(),
             score=score, previous_score=previous_score, best_score=best_score,
             best_version=best_version, weights=str(weights.relative_to(output.parent)),
@@ -290,8 +308,14 @@ class AutolabelPipeline(QObject):
         if self.active_step != S.REVIEW:
             return
         try:
-            self.bank.create_version(labels, validation_ratio=validation_ratio, seed=seed)
+            # 추론 뒤 사용자가 직접 확정한 라벨을 우선합니다. 빈 목록은 정상입니다.
+            approved = {path: boxes for path, boxes in self.pending_labels.items() if path not in labels}
+            labels.update(approved)
+            version = self.bank.create_version(labels, validation_ratio=validation_ratio, seed=seed)
         except Exception as exc:
             self.fail_step(f"REVIEW - {exc}")
             return
+        self.reviewed_images = list(self.pending_labels)
+        self.pending_labels.clear()
+        self.review_completed.emit(approved, version)
         self.finish_step(S.REVIEW)

@@ -46,9 +46,7 @@ terminaltables
 rich
 fairscale
 nltk
-
-# PET-DINO also requires mmcv>=2.0.0rc4,<2.2.0 with compiled ops (not mmcv-lite).
-# Install it separately AFTER torch and opencv-python-headless above, using a
-# wheel built for the same Python/PyTorch/CUDA versions, or build from source.
-# A compatible MMCV build for Python 3.13 / torch 2.8 / CUDA 12.8 must be verified.
-# https://mmcv.readthedocs.io/en/latest/get_started/installation.html
+# Build the CUDA wheel first on Windows (see README.md).
+--find-links .mmcv-build/wheels
+--only-binary mmcv
+mmcv>=2.0.0rc4,<2.2.0

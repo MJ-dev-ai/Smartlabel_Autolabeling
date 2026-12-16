@@ -1,5 +1,6 @@
 from datetime import datetime
 from pathlib import Path
+from random import choice
 
 from PySide6.QtCore import QEvent, QObject, QThread, Signal, Slot
 from PySide6.QtWidgets import QApplication, QFileDialog
@@ -23,7 +24,17 @@ class ModelLoader(QObject):
     @Slot(AutolabelSequence, object, object, object)
     def load(self, step, options, images, labels):
         try:
-            if step == AutolabelSequence.PROMPT_GENERATE:
+            if options.get("sample_model"):
+                detector = options["sample_model"]
+                if step == AutolabelSequence.MODEL_GENERATE:
+                    model = detector.from_checkpoint(options["weights"])
+                else:
+                    model = detector()
+                    if step == AutolabelSequence.TRAIN:
+                        model.config.runtime.output_dir = options["output_dir"]
+                        if options["weights"]:
+                            options["previous_model"] = detector.from_checkpoint(options["weights"])
+            elif step == AutolabelSequence.PROMPT_GENERATE:
                 if self.pet_dino_factory:
                     model = self.pet_dino_factory()
                 else:
@@ -37,8 +48,11 @@ class ModelLoader(QObject):
                     model = RTDETRv4.from_checkpoint(options["weights"])
                 else:
                     cfg = RTDETRConfig.from_selection(**options["selection"])
-                    cfg.runtime.output_dir = options["output_dir"] / datetime.now().strftime("run_%Y%m%d_%H%M%S_%f")
-                    if options["checkpoint"] == "scratch":
+                    cfg.runtime.output_dir = options["output_dir"]
+                    if options["checkpoint"] == "pretrained":
+                        if options["selection"]["model_size"] == "M" and config.RTDETR_M_WEIGHTS.is_file():
+                            cfg.common.weights = config.RTDETR_M_WEIGHTS
+                    elif options["checkpoint"] == "scratch":
                         cfg.student.backbone["pretrained"] = False
                         cfg.common.weights = None
                     elif options["checkpoint"] == "custom":
@@ -63,18 +77,29 @@ class App(QApplication):
     _load_model = Signal(AutolabelSequence, object, object, object)
     _complete_review = Signal(object, float, int)
 
-    def __init__(self, argv, pipeline_actions=None, *, pet_dino_factory=None):
+    def __init__(self, argv, pipeline_actions=None, *, pet_dino_factory=None, sample=False):
+        if sample:
+            # Windows에서는 샘플의 네이티브 라이브러리를 작업 스레드 시작 전에 로드합니다.
+            from app.sample_data import ROOT, create_sample
+            from app.sample_model import SampleDetector
+
+            create_sample()
         super().__init__(argv)
-        self.window = MainWindow()
+        self.window = MainWindow(sample=sample)
         self.window.installEventFilter(self)
         self._actions = dict(pipeline_actions or {})
         self._pet_dino_factory = pet_dino_factory
-        self.prompt_weights = config.WEIGHTS / "pet_dino.pth"
-        self.bert_path = config.PET_DINO / "pretrained" / "bert-base-uncased"
+        self.prompt_weights = config.PET_DINO_WEIGHTS
+        self.bert_path = config.BERT_PATH
         self.window.step_requested.connect(self.request_step)
         self.window.review_finished.connect(self.complete_review)
         self.aboutToQuit.connect(self.shutdown)
         self.start_pipeline()
+        if sample:
+            self.sample_model = SampleDetector
+            self.window.load_folder(ROOT / "images", self.window.sample_labels_dir or ROOT / "initial")
+            if self.window.labels:
+                self.window.show_image(self.window.image_paths.index(choice(list(self.window.labels))))
         self.window.update_labeling_panel()
 
     def start_pipeline(self) -> None:
@@ -93,6 +118,7 @@ class App(QApplication):
         self.pipeline.step_finished.connect(self.on_step_finished)
         self.pipeline.progress_changed.connect(self.window.update_progress)
         self.pipeline.predictions_ready.connect(self.window.set_predictions)
+        self.pipeline.review_completed.connect(self.window.apply_review)
         self.pipeline.training_finished.connect(self.window.show_training_result)
         self.pipeline.error_occurred.connect(self.on_pipeline_error)
         self.window.available_steps = self.pipeline.available_steps()
@@ -133,14 +159,18 @@ class App(QApplication):
             options = dict(weights=window.trained_model_path, project=str(window.project_path),
                            classes=window.class_names.copy(), previous=window.trained_model_info,
                            confidence=window.confidence_slider.value() / 100, iou=window.iou_slider.value() / 100)
-            if step == seq.PROMPT_GENERATE and not self._pet_dino_factory:
+            if window.sample:
+                from app.sample_data import ROUND_SIZE
+
+                options.update(sample_model=self.sample_model, round_size=ROUND_SIZE)
+            elif step == seq.PROMPT_GENERATE and not self._pet_dino_factory:
                 if not self.prompt_weights.is_file():
-                    path, _ = QFileDialog.getOpenFileName(window, "PET-DINO 가중치 선택", str(config.MODEL), "*.pth")
+                    path, _ = QFileDialog.getOpenFileName(window, "PET-DINO 가중치 선택", str(config.MODELS), "*.pth")
                     if not path:
                         return
                     self.prompt_weights = Path(path)
                 if not self.bert_path.is_dir():
-                    path = QFileDialog.getExistingDirectory(window, "BERT 모델 폴더 선택", str(config.MODEL))
+                    path = QFileDialog.getExistingDirectory(window, "BERT 모델 폴더 선택", str(config.MODELS))
                     if not path:
                         return
                     self.bert_path = Path(path)
@@ -159,10 +189,10 @@ class App(QApplication):
                 if not folder:
                     window.log("WARNING", "모델 저장 폴더를 선택하세요.")
                     return
-                options["output_dir"] = Path(folder)
+                options["output_dir"] = Path(folder) / datetime.now().strftime("run_%Y%m%d_%H%M%S_%f")
                 options["checkpoint"] = window.checkpoint_cmb.currentData()
                 if options["checkpoint"] == "custom":
-                    path, _ = QFileDialog.getOpenFileName(window, "시작 가중치 선택", folder, "*.pth *.pt")
+                    path, _ = QFileDialog.getOpenFileName(window, "시작 가중치 선택", str(config.MODELS), "*.pth *.pt")
                     if not path:
                         return
                     options["custom_weights"] = Path(path)
@@ -176,6 +206,8 @@ class App(QApplication):
             self._load_model.emit(step, options, images, labels)
         else:
             self._run_step.emit(step)
+            if step == seq.REVIEW:
+                self.complete_review()
         if step == seq.FINISH:
             self.pipeline_thread.wait()
             self.pipeline_thread.deleteLater()
@@ -191,8 +223,6 @@ class App(QApplication):
     @Slot(AutolabelSequence)
     def on_step_finished(self, step: AutolabelSequence) -> None:
         self.window.available_steps = self.pipeline.available_steps()
-        if AutolabelSequence.REVIEW not in self._actions:
-            self.window.available_steps.discard(AutolabelSequence.REVIEW)
         self.window.set_input_controls_enabled(True)
         self.window.work_state_lbl.setText(step.name)
         if step in (AutolabelSequence.IDLE, AutolabelSequence.FINISH):

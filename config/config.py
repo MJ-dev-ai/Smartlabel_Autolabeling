@@ -26,6 +26,10 @@ PET_DINO = EXTERNALS / "PET-DINO"
 RTDETR = EXTERNALS / "RT-DETRv4"
 
 # Model Paths
+MODELS = ROOT / "assets" / "models"
+PET_DINO_WEIGHTS = MODELS / "pet_dino.pth"
+BERT_PATH = MODELS / "bert-base-uncased"
+RTDETR_M_WEIGHTS = MODELS / "RTv4-M-hgnet.pth"
 MODEL = ROOT / "model"
 WEIGHTS = MODEL / "weights"
 
