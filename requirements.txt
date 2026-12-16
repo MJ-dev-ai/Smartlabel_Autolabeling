@@ -35,3 +35,20 @@ tensorboard
 scipy
 calflops
 transformers==4.57.1
+
+# PET-DINO inference (vendored mmdet in externals/PET-DINO)
+# Do not install the PyPI mmdet package: PET-DINO requires its modified sources.
+mmengine>=0.7.1,<1.0.0
+pycocotools
+shapely
+six
+terminaltables
+rich
+fairscale
+nltk
+
+# PET-DINO also requires mmcv>=2.0.0rc4,<2.2.0 with compiled ops (not mmcv-lite).
+# Install it separately AFTER torch and opencv-python-headless above, using a
+# wheel built for the same Python/PyTorch/CUDA versions, or build from source.
+# A compatible MMCV build for Python 3.13 / torch 2.8 / CUDA 12.8 must be verified.
+# https://mmcv.readthedocs.io/en/latest/get_started/installation.html
