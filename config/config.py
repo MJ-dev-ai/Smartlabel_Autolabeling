@@ -14,7 +14,6 @@ ICONS = ROOT / "assets" / "icons"
 
 # Configuration Paths
 CONFIG = ROOT / "config"
-TRAINING_DEFAULTS = CONFIG / "default.yml"
 
 IMAGE_EXTENSIONS = (
     ".jpg", ".jpeg", ".jfif", ".png", ".bmp",
@@ -25,7 +24,6 @@ IMAGE_EXTENSIONS = (
 EXTERNALS = ROOT / "externals"
 PET_DINO = EXTERNALS / "PET-DINO"
 RTDETR = EXTERNALS / "RT-DETRv4"
-TRAINING_MODES = RTDETR / "configs" / "autolabeling"
 
 # Model Paths
 MODEL = ROOT / "model"
@@ -97,45 +95,3 @@ def project_choices(combos: dict) -> dict:
     if choices["checkpoint"].keys() - {"pretrained", "previous", "custom", "scratch"}:
         raise ValueError("지원하지 않는 가중치 선택 방식입니다.")
     return choices
-
-
-def load_training_defaults(mode: str = "Default") -> dict:
-    """공통 설정을 읽고 선택한 모드에 명시된 항목만 덮어쓴다."""
-    with TRAINING_DEFAULTS.open(encoding="utf-8-sig") as file:
-        params = yaml.safe_load(file)
-    if not isinstance(params, dict) or not params.get("model") or not params.get("weights"):
-        raise ValueError("default.yml의 모델과 가중치 경로를 확인하세요.")
-    if not mode.isidentifier():
-        raise ValueError(f"잘못된 학습 모드 이름입니다. {mode}")
-    path = TRAINING_MODES / f"{mode.lower()}.yml"
-    if mode != "Default" or path.is_file():
-        with path.open(encoding="utf-8-sig") as file:
-            overrides = yaml.safe_load(file)
-        if not isinstance(overrides, dict) or not overrides:
-            raise ValueError(f"{path.name}에 학습 설정이 없습니다.")
-        for key, value in overrides.items():
-            if key not in params:
-                raise ValueError(f"{path.name}의 알 수 없는 항목입니다. {key}")
-            if isinstance(params[key], dict):
-                if not isinstance(value, dict) or value.keys() - params[key].keys():
-                    raise ValueError(f"{path.name}의 {key} 설정을 확인하세요.")
-                params[key].update(value)
-            else:
-                params[key] = value
-    weights = params["weights"]
-    if isinstance(weights, str):
-        params["weights"] = {"S": weights}
-    elif not isinstance(weights, dict) or not all(
-        size in ("S", "M", "L") and isinstance(path, str) and path
-        for size, path in weights.items()
-    ):
-        raise ValueError("모델 크기별 가중치 경로를 확인하세요.")
-    for key in ("epochs", "batch_size", "imgsz", "checkpoint_freq", "print_freq"):
-        if type(params.get(key)) is not int or params[key] <= 0:
-            raise ValueError(f"{mode}의 {key} 설정을 확인하세요.")
-    for key in ("learning_rate", "backbone_lr"):
-        if type(params.get(key)) not in (int, float) or not params[key] > 0:
-            raise ValueError(f"{mode}의 {key} 설정을 확인하세요.")
-    if type(params.get("flat_epoch")) is not int or not 0 <= params["flat_epoch"] < params["epochs"]:
-        raise ValueError(f"{mode}의 flat_epoch는 0 이상 epochs 미만이어야 합니다.")
-    return params

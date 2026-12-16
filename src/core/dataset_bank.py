@@ -1,11 +1,110 @@
+import json
+from copy import deepcopy
 from dataclasses import dataclass, field
+from hashlib import sha256
+from math import isfinite
 from pathlib import Path
 from random import Random
 
+import torch
+from faster_coco_eval import COCO
 from PIL import Image
+from torch.utils.data import Dataset
+from torchvision import tv_tensors
 
 from src.core.label_io import Label
-from src.core.dataset import LabelingDataset
+
+
+class LabelingDataset(Dataset):
+    def __init__(
+        self, image_paths: list[Path], labels: dict[Path, list[Label]], transforms=None,
+    ):
+        super().__init__()
+        self.image_paths = image_paths.copy()
+        self.labels = deepcopy(labels)
+        self.transforms = transforms
+        self._epoch = 0
+        self.signature = self.fingerprint()
+
+    def fingerprint(self) -> str:
+        """이미지 내용·경로·라벨의 식별값을 계산합니다."""
+        # 파일 내용까지 확인하여 같은 버전 번호의 다른 Bank로 재개하지 못하게 합니다.
+        digest = sha256()
+        for path in self.image_paths:
+            digest.update(json.dumps(
+                [str(path.resolve()), self.labels.get(path, [])], ensure_ascii=False,
+            ).encode('utf-8'))
+            file_digest = sha256()
+            with path.open('rb') as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                    file_digest.update(chunk)
+            digest.update(file_digest.digest())
+        return digest.hexdigest()
+
+    def __len__(self):
+        return len(self.image_paths)
+
+    def __getitem__(self, index):
+        image, target = self.load_item(index)
+        if self.transforms is not None:
+            image, target, _ = self.transforms(image, target, self)
+        return image, target
+
+    def load_item(self, index: int):
+        """PIL RGB와 XYXY 픽셀 박스를 반환합니다. Mosaic도 같은 입력을 사용합니다."""
+        path = self.image_paths[index]
+        with Image.open(path) as source:
+            image = source.convert('RGB')
+        width, height = image.size
+        labels = self.labels.get(path, [])
+        boxes, classes, areas = [], [], []
+        for _, class_id, bbox in labels:
+            x, y, w, h = bbox
+            if (type(class_id) is not int or class_id < 0 or not all(map(isfinite, bbox))
+                    or w <= 0 or h <= 0 or x < 0 or y < 0
+                    or x + w > width + 1e-4 or y + h > height + 1e-4):
+                raise ValueError(f'클래스 또는 박스 좌표를 확인하세요: {path.name}')
+            boxes.append((x, y, x + w, y + h))
+            classes.append(class_id)
+            areas.append(w * h)
+        target = dict(
+            image_id=torch.tensor([index]), idx=torch.tensor([index]),
+            boxes=tv_tensors.BoundingBoxes(
+                torch.tensor(boxes, dtype=torch.float32).reshape(-1, 4),
+                format='XYXY', canvas_size=(height, width),
+            ),
+            labels=torch.tensor(classes, dtype=torch.int64),
+            area=torch.tensor(areas, dtype=torch.float32),
+            iscrowd=torch.zeros(len(labels), dtype=torch.int64),
+            orig_size=torch.tensor([width, height]),
+        )
+        return image, target
+
+    def build_coco(self, num_classes: int) -> COCO:
+        """JSON 파일 없이 현재 Dataset의 검증 정답을 메모리에 구성합니다."""
+        images, annotations = [], []
+        for index, path in enumerate(self.image_paths):
+            image, target = self.load_item(index)
+            images.append(dict(id=index, file_name=str(path), width=image.width, height=image.height))
+            for _, class_id, bbox in self.labels.get(path, []):
+                if class_id >= num_classes:
+                    raise ValueError(f'클래스 ID가 모델 클래스 범위를 벗어납니다: {class_id}')
+                annotations.append(dict(
+                    id=len(annotations) + 1, image_id=index, category_id=class_id,
+                    bbox=list(bbox), area=bbox[2] * bbox[3], iscrowd=0,
+                ))
+        coco = COCO()
+        coco.dataset = dict(images=images, annotations=annotations,
+                            categories=[dict(id=i, name=str(i)) for i in range(num_classes)])
+        coco.createIndex()
+        return coco
+
+    def set_epoch(self, epoch: int):
+        self._epoch = epoch
+
+    @property
+    def epoch(self):
+        return self._epoch
 
 
 @dataclass
@@ -41,7 +140,7 @@ class DatasetBank:
                 ImageRecord(
                     image_path=image_path,
                     image_size=image_size,
-                    labels=image_labels.copy(),
+                    labels=deepcopy(image_labels),
                     is_normal=is_normal,
                 )
             )
@@ -63,10 +162,18 @@ class DatasetBank:
         if not 0 <= validation_ratio < 1:
             raise ValueError("검증 비율은 0 이상 1 미만이어야 합니다.")
 
+        # 새로운 이미지를 검증한 뒤 등록하여 기존 분할 인덱스를 유지합니다.
+        known = {record.image_path for record in self.records}
+        additions = []
+        for path in labels.keys() - known:
+            with Image.open(path) as image:
+                additions.append(ImageRecord(path, image.size))
+        self.records.extend(sorted(additions, key=lambda record: str(record.image_path)))
+
         eligible = []
         for idx, record in enumerate(self.records):
             path = record.image_path
-            record.labels = labels[path].copy() if path in labels else []
+            record.labels = deepcopy(labels[path]) if path in labels else []
             record.is_normal = path in labels and not record.labels
             if record.labels or record.is_normal:
                 eligible.append(idx)
@@ -103,10 +210,16 @@ class DatasetBank:
         )
         return self.current_version
 
-    def build_dataset(self, split: str = "train", transforms = None):
-        version = self.versions[self.current_version]
+    def build_dataset(
+        self, split: str = "train", transforms=None, *, version: int | None = None,
+    ) -> LabelingDataset:
+        """지정 버전의 분할과 최신 라벨로 독립 Dataset 스냅샷을 생성합니다."""
+        version_id = self.current_version if version is None else version
+        if version_id not in self.versions:
+            raise ValueError(f"데이터 버전이 없습니다: {version_id}")
+        version = self.versions[version_id]
         if not split in ("train", "val"):
-            raise ValueError("{split}: 지원하지 않는 split입니다.")
+            raise ValueError(f"{split}: 지원하지 않는 split입니다.")
         elif split == "train":
             indices = version.train_indices
         else:

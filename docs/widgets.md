@@ -15,9 +15,13 @@ self.log_message_lbl.setText("검수 준비 완료")
 
 [stl_config.yml](../config/projects/stl_config.yml)의 `combos`에서 검출 모델, 학습 모드, 시작 가중치, 입력 해상도를 지정합니다. 각 항목의 `options` 순서대로 표시하고 `default` 값을 선택합니다. 표시명을 따로 지정할 때는 선택값을 키로, 표시명을 값으로 작성합니다.
 
-프로젝트를 열 때 [공통 학습 설정](../config/default.yml)을 읽고 `externals/RT-DETRv4/configs/autolabeling/<모드 이름 소문자>.yml`에 지정된 항목을 덮어씁니다. Default는 별도 파일 없이도 사용할 수 있습니다. 다른 모드는 파일이 없거나 비어 있으면 비활성화됩니다. 파일을 추가하거나 수정한 뒤 프로젝트를 다시 열면 반영됩니다.
+프로젝트를 열 때 `RTDETRConfig.from_selection()`으로 모드·모델·해상도 조합을 확인합니다.
+Fast는 S, Accurate는 L이며 Default는 S/M/L을 선택합니다. 모델 설정은
+`externals/RT-DETRv4/configs/defaults.yml`에 모드별 YAML을 병합합니다.
 
-학습 시작 시 모델 크기와 입력 해상도는 화면 선택값을 사용합니다. 이미 실행 중인 학습의 설정은 바뀌지 않습니다.
+UI의 직접 학습 실행 연결은 제거되어 학습 버튼은 비활성 상태입니다.
+학습·검증·검출은 [AutolabelPipeline과 RTDETRv4 API](rtdetr_api.md)로 실행합니다.
+화면 값 전달과 결과 표시를 위한 UI–pipeline 연결은 별도 작업입니다.
 
 ## 이름 규칙
 

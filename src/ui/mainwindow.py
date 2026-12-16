@@ -2,15 +2,13 @@
 
 import json
 import logging
-import sys
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from datetime import datetime
-from importlib.util import find_spec
 from pathlib import Path
 
 import yaml
-from PySide6.QtCore import QProcess, QSignalBlocker
+from PySide6.QtCore import QSignalBlocker
 from PySide6.QtGui import QAction, QKeySequence, QStandardItem
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QFileDialog, QLabel,
@@ -21,6 +19,7 @@ from config import config
 from src.core.label_io import Label, save_labels
 from src.core.logger import logger
 from src.core.ui_worker import FolderWorker
+from src.model.rtdetr.build_config import RTDETRConfig
 from src.ui.main_ui import MainUI
 
 
@@ -44,14 +43,13 @@ class MainWindow(MainUI):
 
         self.file_filter_cmb.addItem("정상 (빈 TXT)")
         self.connect_ui()
-        self.setup_training()
+        self.setup_training_ui()
         self.filter_files()
         self.on_open_project_btn(_project_yml=config.DEFAULT_PROJECT)
 
     def connect_ui(self) -> None:
         """UI의 Signal 및 ImageCanvas의 Signal을 연결합니다."""
         self.class_cmb.currentIndexChanged.connect(self.image_canvas.set_current_class)
-        self.start_retrain_btn.clicked.connect(self.start_training)
         self.open_project_btn.clicked.connect(self.on_open_project_btn)
         self.open_image_folder_btn.clicked.connect(self.on_open_image_folder_btn)
         self.open_label_folder_btn.clicked.connect(self.on_open_label_folder_btn)
@@ -467,7 +465,7 @@ class MainWindow(MainUI):
                             or info["classes"] != self.class_names
                             or info["size"] not in ("S", "M", "L")):
                         continue
-                    for name in ("best_stg2.pth", "best_stg1.pth", "last.pth"):
+                    for name in ("best.pth", "best_stg2.pth", "best_stg1.pth", "last.pth"):
                         path = record.parent / name
                         if path.is_file() and path.stat().st_size:
                             self.trained_model_path = path
@@ -501,23 +499,14 @@ class MainWindow(MainUI):
         else:
             hint = f"미라벨 이미지 {remaining:,}장"
         self.generation_hint_lbl.setText(hint)
-        running = self.train_process.state() != QProcess.NotRunning
-        action.setEnabled(not running and remaining > 0 and (detector or self.reference_count > 0))
-        if not running:
-            previous = self.checkpoint_cmb.currentData() == "previous"
-            self.start_retrain_btn.setText("검출 모델 재학습" if previous else "검출 모델 학습")
-            self.start_retrain_btn.setEnabled(
-                bool(self.project_path and len(self.labels) >= 2 and self.reference_count)
-            )
+        action.setEnabled(remaining > 0 and (detector or self.reference_count > 0))
+        previous = self.checkpoint_cmb.currentData() == "previous"
+        self.start_retrain_btn.setText("검출 모델 재학습" if previous else "검출 모델 학습")
+        self.start_retrain_btn.setEnabled(False)
+        self.start_retrain_btn.setToolTip("학습 실행은 pipeline에 연결할 예정입니다.")
 
-    def setup_training(self) -> None:
-        """프로젝트 YAML과 독립된 학습 설정과 실행 프로세스를 준비한다."""
-        self.train_process = QProcess(self)
-        self.train_process.setWorkingDirectory(str(config.ROOT))
-        self.train_process.setProcessChannelMode(QProcess.MergedChannels)
-        self.train_process.readyReadStandardOutput.connect(self.read_training_log)
-        self.train_process.finished.connect(self.training_finished)
-        self.train_process.errorOccurred.connect(self.training_error)
+    def setup_training_ui(self) -> None:
+        """학습 설정 화면의 기본값과 선택 동작을 준비한다."""
         self.model_path_le.setText(str(config.WEIGHTS))
         self.training_mode_cmb.currentIndexChanged.connect(self.select_training_mode)
         self.model_path_le.editingFinished.connect(self.find_trained_model)
@@ -544,10 +533,12 @@ class MainWindow(MainUI):
         errors = {}
         for mode in choices["training_mode"]:
             try:
-                params = config.load_training_defaults(mode)
-                if choices["model"].keys() - params["weights"].keys():
-                    raise ValueError(f"{mode}의 모델별 가중치 설정을 확인하세요.")
-                modes[mode] = params
+                size = {"fast": "S", "accurate": "L"}.get(
+                    mode.lower(), combos["model"]["default"]
+                )
+                if size not in choices["model"]:
+                    raise ValueError(f"{mode}에 필요한 {size} 모델 선택지가 없습니다.")
+                modes[mode] = RTDETRConfig.from_selection(mode, size, combos["image_size"]["default"])
             except (OSError, yaml.YAMLError, ValueError) as exc:
                 errors[mode] = str(exc)
         default = combos["training_mode"]["default"]
@@ -568,120 +559,18 @@ class MainWindow(MainUI):
         self.select_training_mode()
 
     def select_training_mode(self) -> None:
-        """선택한 모드의 학습 설정을 다음 학습 작업에 적용한다."""
+        """Fast는 S, Accurate는 L로 맞추고 Default는 모델을 직접 선택합니다."""
         mode = self.training_mode_cmb.currentData()
-        self.training_params = self.training_modes[mode]
-        p = self.training_params
+        if mode is None:
+            return
+        size = {"fast": "S", "accurate": "L"}.get(mode.lower())
+        if size is not None:
+            self.model_cmb.setCurrentIndex(self.model_cmb.findData(size))
+        self.model_cmb.setEnabled(size is None)
+        cfg = self.training_modes[mode]
         self.training_mode_cmb.setToolTip(
-            f"{p['epochs']} epochs · 최대 배치 크기 {p['batch_size']}"
+            f"{cfg.scheduler.total_epochs} epochs · 최대 배치 크기 {cfg.train.loader.batch_size}"
         )
-
-    def start_training(self) -> None:
-        """라벨 스냅샷을 고정하고 별도 프로세스에서 학습하거나 실행을 중단한다."""
-        process = self.train_process
-        if process.state() != QProcess.NotRunning:
-            if QMessageBox.question(self, "학습 중지", "진행 중인 학습을 중지할까요?") == QMessageBox.Yes:
-                self.training_cancelled = True
-                process.kill()
-            return
-        if not self.class_cmb.count() or len(self.labels) < 2 or not any(self.labels.values()):
-            self.log("WARNING", "프로젝트와 라벨이 있는 이미지 2장 이상, 결함 박스가 필요합니다.")
-            return
-        if self.modified_images:
-            self.log("WARNING", "변경한 라벨을 Ctrl+S로 저장한 뒤 학습을 시작하세요.")
-            return
-        folder = self.model_path_le.text().strip()
-        if not folder:
-            self.log("WARNING", "모델 저장 폴더를 선택하세요.")
-            return
-        size = self.model_cmb.currentData()
-        source = self.checkpoint_cmb.currentData()
-        checkpoint = None
-        if source == "pretrained":
-            checkpoint = config.ROOT / self.training_params["weights"][size]
-        elif source in ("previous", "custom"):
-            previous = source == "previous"
-            selected, _ = QFileDialog.getOpenFileName(
-                self, f"RT-DETRv4-{size} 시작 가중치 선택",
-                folder if previous else str(config.MODEL),
-                "학습 결과 (best_stg*.pth last.pth checkpoint*.pth)" if previous else "PyTorch (*.pth)"
-            )
-            if not selected:
-                return
-            checkpoint = Path(selected)
-            if previous:
-                try:
-                    record = (checkpoint.parent / "job.json").read_text(encoding="utf-8")
-                    prior = json.loads(record)
-                    if prior["params"].get("model_size", "S") != size or prior["classes"] != self.class_names:
-                        raise ValueError("이전 학습의 모델 크기와 클래스 구성을 확인하세요.")
-                except (OSError, KeyError, AttributeError, TypeError, ValueError) as exc:
-                    self.log("ERROR", f"이전 학습 정보 확인 실패 · {exc}")
-                    return
-        if checkpoint is not None and not checkpoint.is_file():
-            self.log("ERROR", f"가중치 파일이 없습니다. {checkpoint}")
-            return
-
-        python = Path(sys.executable)
-        if find_spec("torch") is None:
-            python = Path(self.training_params.get("fallback_python", "")).expanduser()
-            if not python.is_file():
-                self.log("ERROR", "PyTorch가 설치된 환경에서 실행하세요.")
-                return
-        self.train_run = Path(folder).resolve() / datetime.now().strftime("run_%Y%m%d_%H%M%S_%f")
-        job = {
-            "project": str(self.project_path),
-            "mode": self.training_mode_cmb.currentData(),
-            "params": dict(self.training_params, model_size=size, imgsz=self.image_size_cmb.currentData()),
-            "checkpoint_source": source,
-            "checkpoint": str(checkpoint) if checkpoint is not None else None,
-            "classes": self.class_names,
-            "folder": str(self.image_paths[0].parent.resolve()),
-            "images": {img.name: boxes for img, boxes in self.labels.items()},
-        }
-        try:
-            self.train_run.mkdir(parents=True)
-            with (self.train_run / "job.json").open("w", encoding="utf-8") as file:
-                json.dump(job, file, ensure_ascii=False)
-        except OSError as exc:
-            self.log("ERROR", f"학습 폴더 생성 실패 · {exc}")
-            return
-        self.training_cancelled = False
-        self.training_message = ""
-        self.start_retrain_btn.setText("학습 중지")
-        self._generation.currentWidget().setEnabled(False)
-        self.work_state_lbl.setText("TRAINING")
-        self.log("INFO", f"{job['mode']} 학습 준비 · {self.train_run}")
-        process.start(
-            str(python),
-            ["-X", "utf8", "-u", "-m", "src.train.train_rtdetr", str(self.train_run)],
-        )
-
-    def read_training_log(self) -> None:
-        """완성된 출력 줄에서 학습 진행률과 오류를 확인한다."""
-        while self.train_process.canReadLine():
-            line = bytes(self.train_process.readLine()).decode("utf-8", "replace").strip()
-            if line:
-                self.training_message = line
-            if line.startswith("Training progress:"):
-                self.log("INFO", line)
-
-    def training_error(self, error: QProcess.ProcessError) -> None:
-        if error == QProcess.FailedToStart:
-            self.update_labeling_panel()
-            self.log("ERROR", self.train_process.errorString())
-
-    def training_finished(self, code: int, status: QProcess.ExitStatus) -> None:
-        self.read_training_log()
-        self.find_trained_model()
-        self.work_state_lbl.setText("IDLE")
-        if self.training_cancelled:
-            self.log("WARNING", "학습을 중지했습니다.")
-        elif code or status != QProcess.NormalExit:
-            self.log("ERROR", f"학습 실패 · {self.training_message}")
-        else:
-            self.log("INFO", f"학습 완료 · {self.train_run}")
-
 
     def show_settings(self):
         dialog = QDialog(self)
@@ -702,10 +591,6 @@ class MainWindow(MainUI):
         dialog.deleteLater()
 
     def closeEvent(self, event):
-        if self.train_process.state() != QProcess.NotRunning:
-            self.log("WARNING", "학습 중에는 학습을 먼저 중지한 뒤 종료하세요.")
-            event.ignore()
-            return
         if not self.confirm_changes():
             event.ignore()
             return
