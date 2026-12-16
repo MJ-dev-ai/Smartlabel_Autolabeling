@@ -147,6 +147,25 @@ class DatasetBank:
             if image_labels:
                 self.versions[0].train_indices.append(idx)
 
+    def restore_split(self, version: int, train: list[str], val: list[str]) -> None:
+        """이전 실행의 분할을 파일 경로로 복원하고 현재 라벨을 사용합니다."""
+        if self.current_version or type(version) is not int or version < 1:
+            raise ValueError("초기 Bank에 복원할 데이터 버전을 확인하세요.")
+        by_path = {record.image_path.resolve(): i for i, record in enumerate(self.records)}
+        train_indices = {by_path[p] for path in train if (p := Path(path)) in by_path}
+        val_indices = {by_path[p] for path in val if (p := Path(path)) in by_path}
+        if train_indices & val_indices:
+            raise ValueError("학습과 검증 이미지가 중복됩니다.")
+        self._train, self._val = train_indices, val_indices
+        self.current_version = version
+        self.versions[version] = DatasetVersion(sorted(self._train), sorted(self._val))
+
+    def split_paths(self) -> dict[str, list[str]]:
+        return {
+            "train": [str(self.records[i].image_path.resolve()) for i in sorted(self._train)],
+            "val": [str(self.records[i].image_path.resolve()) for i in sorted(self._val)],
+        }
+
     def create_version(
         self,
         labels: dict[Path, list[Label]],

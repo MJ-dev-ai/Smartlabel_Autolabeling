@@ -19,9 +19,9 @@ self.log_message_lbl.setText("검수 준비 완료")
 Fast는 S, Accurate는 L이며 Default는 S/M/L을 선택합니다. 모델 설정은
 `externals/RT-DETRv4/configs/defaults.yml`에 모드별 YAML을 병합합니다.
 
-UI의 직접 학습 실행 연결은 제거되어 학습 버튼은 비활성 상태입니다.
-학습·검증·검출은 [AutolabelPipeline과 RTDETRv4 API](rtdetr_api.md)로 실행합니다.
-화면 값 전달과 결과 표시를 위한 UI–pipeline 연결은 별도 작업입니다.
+App은 실행 시점에 화면 값을 복사해 [AutolabelPipeline과 RTDETRv4](rtdetr_api.md)에 전달합니다.
+추론 시 처리 이미지와 후보 개수, 학습 시 Epoch 진행률을 표시합니다.
+검수 화면은 미구현이며 학습 버튼은 검수 완료 신호를 처리한 뒤에만 활성화됩니다.
 
 ## 이름 규칙
 

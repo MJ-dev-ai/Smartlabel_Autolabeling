@@ -20,11 +20,25 @@ Human-in-the-Loop 기반 오토라벨링 파이프라인입니다.
     - 초기 라벨 생성: PET-DINO (Visual Prompt)
     - 검출 모델 학습 및 오토라벨링: RT-DETRv4-S / M / L
 """
+from __future__ import annotations
+
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum, auto
+from math import isfinite
+from pathlib import Path
+from threading import Lock
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QObject, QThread, Signal, Slot
+
+from src.core.label_io import Label
+
+if TYPE_CHECKING:
+    from src.core.dataset_bank import DatasetBank
+    from src.model.pet_dino.pet_dino import PETDINO
+    from src.model.rtdetr.rtdetr import RTDETRv4
 
 
 class ReviewStatus(Enum):
@@ -74,53 +88,210 @@ class AutolabelPipeline(QObject):
     step_started = Signal(AutolabelSequence)
     step_finished = Signal(AutolabelSequence)
     error_occurred = Signal(str)
+    progress_changed = Signal(int, int)
+    predictions_ready = Signal(object)
+    training_finished = Signal(object)
 
-    def __init__(self, actions: dict[AutolabelSequence, Callable[[], None]] | None = None) -> None:
+    def __init__(self, actions: dict[AutolabelSequence, Callable[..., None]] | None = None) -> None:
         super().__init__()
         self._actions = dict(actions or {})
         self.prev_step = AutolabelSequence.IDLE
-        self.running = False
+        self._lock = Lock()
+        self.active_step: AutolabelSequence | None = None
+
+        self.bank: DatasetBank | None = None
+        self.pet_dino: PETDINO | None = None
+        self.detector: RTDETRv4 | None = None
+        self.best_version: int | None = None  # 현재 선택된 최고 모델 버전
+        self.best_score: float | None = None  # 선택된 모델의 mAP@50:95
+
+    @property
+    def running(self) -> bool:
+        return self.active_step is not None
+
+    def available_steps(self) -> set[AutolabelSequence]:
+        if self.running or self.prev_step == S.FINISH:
+            return set()
+        steps = NEXT_STEPS[self.prev_step] | {S.FINISH}
+        if self.prev_step != S.IDLE:
+            steps.add(S.IDLE)
+        return steps
+
+    def request_step(self, step: AutolabelSequence) -> bool:
+        """작업 큐에 넣기 전에 요청 하나만 수락합니다. 모델 로딩도 실행 시간에 포함합니다."""
+        with self._lock:
+            if step not in self.available_steps():
+                return False
+            self.active_step = step
+            return True
+
+    def finish_step(self, step: AutolabelSequence) -> None:
+        with self._lock:
+            self.prev_step = step
+            self.active_step = None
+        if step == S.FINISH:
+            QThread.currentThread().quit()
+        else:
+            self.step_finished.emit(step)
+
+    @Slot(str)
+    def fail_step(self, message: str) -> None:
+        with self._lock:
+            self.active_step = None
+        self.error_occurred.emit(message)
 
     @Slot(AutolabelSequence)
-    def run(self, step: AutolabelSequence) -> None:
-        seq = AutolabelSequence
-        if self.running or self.prev_step == seq.FINISH:
-            return
-        if step == seq.FINISH:
-            self.prev_step = step
-            QThread.currentThread().quit()
-            return
-
-        if step not in NEXT_STEPS[self.prev_step] and step != seq.IDLE:
+    @Slot(AutolabelSequence, object, object, object, object)
+    def run(
+        self, step: AutolabelSequence, model: PETDINO | RTDETRv4 | None = None,
+        image_paths: list[Path] | None = None, labels: dict[Path, list[Label]] | None = None,
+        options: dict | None = None,
+    ) -> None:
+        if step != self.active_step:
             return
 
-        self.running = True
-        if step in (seq.IDLE, seq.READY, seq.ERROR):
-            pass
-        else:
-            self.step_started.emit(step)
-            try:
-                action = self._actions.get(step)
+        try:
+            # 단계별 모델과 입력 데이터 준비
+            options = options or {}
+            action = self._actions.get(step)
+            if step not in (S.IDLE, S.READY, S.ERROR, S.FINISH):
+                self.step_started.emit(step)
+
+            if step in (S.IDLE, S.FINISH):
+                self.bank = self.pet_dino = self.detector = None
+                self.best_version = self.best_score = None
+
+            if self.prev_step == S.READY and step in (S.PROMPT_GENERATE, S.MODEL_GENERATE):
+                from src.core.dataset_bank import DatasetBank
+
+                self.bank = DatasetBank(image_paths, labels)
+                previous = options.get("previous") or {}
+                if "split" in previous:
+                    self.bank.restore_split(previous["dataset_version"], **previous["split"])
+                    self.best_version = previous["best_version"]
+                    self.best_score = previous["best_score"]
+
+            if step == S.PROMPT_GENERATE:
+                from PIL import Image
+
+                self.pet_dino = model
+                reference = next((record for record in self.bank.records if record.labels), None)
+                if reference is None:
+                    raise ValueError("초기 라벨이 있는 참조 이미지가 필요합니다.")
+                with Image.open(reference.image_path) as image:
+                    prompt_image = image.convert("RGB")
+                prompt_labels = reference.labels.copy()
+            elif step in (S.TRAIN, S.MODEL_GENERATE):
+                self.detector = model
+                if step == S.TRAIN:
+                    version = self.bank.current_version
+                    train_dataset = self.bank.build_dataset("train", version=version)
+                    val_dataset = self.bank.build_dataset("val", version=version)
+                    if not len(train_dataset) or not len(val_dataset):
+                        raise ValueError("학습과 검증에 각각 한 장 이상의 확정 이미지가 필요합니다.")
+                    previous_model = options.pop("previous_model", None)
+
+            # 시퀀스 실행
+            if step in (S.IDLE, S.READY, S.ERROR):
+                pass
+            elif step == S.INITIALIZE:
                 if action is not None:
                     action()
-                elif step not in (seq.INITIALIZE, seq.REVIEW):
-                    raise RuntimeError(f"{step.name} 작업 함수가 연결되지 않았습니다.")
-            except Exception as exc:
-                # 실패한 작업은 완료 처리하지 않아 같은 단계부터 재시도할 수 있습니다.
-                self.running = False
-                self.error_occurred.emit(f"{step.name} - {exc}")
+            elif step == S.PROMPT_GENERATE:
+                self.generate(self.pet_dino, options, prompt_image=prompt_image, labels=prompt_labels)
+            elif step == S.REVIEW:
+                if action is not None:
+                    action()
+                # 검수 완료 신호를 받으면 complete_review()에서 종료합니다.
                 return
-            if step == seq.REVIEW:
-                # 검수 결과가 데이터 뱅크에 반영될 때까지 다른 작업을 받지 않습니다.
+            elif step == S.TRAIN:
+                previous_score = None
+                if previous_model is not None:
+                    previous_model.start_training_round(version, train_dataset, val_dataset)
+                    previous_score = float(previous_model.val()["coco_eval_bbox"][0])
+                    del previous_model
+                self.detector.start_training_round(
+                    dataset_version=version,
+                    train_dataset=train_dataset,
+                    val_dataset=val_dataset,
+                    output_dir=self.detector.config.runtime.output_dir,
+                )
+                self.detector.fit(progress=self.progress_changed.emit)
+                self.save_training_result(version, previous_score, options)
+            elif step == S.MODEL_GENERATE:
+                self.generate(self.detector, options)
+            elif step == S.FINISH:
+                self.finish_step(step)
                 return
+        except Exception as exc:
+            self.fail_step(f"{step.name} - {exc}")
+            return
+        finally:
+            # 다음 단계의 모델을 올리기 전에 학습 상태와 GPU 메모리 참조를 해제합니다.
+            if step in (S.PROMPT_GENERATE, S.MODEL_GENERATE, S.TRAIN):
+                self.pet_dino = self.detector = None
 
-        self.running = False
-        self.prev_step = step
-        self.step_finished.emit(step)
+        self.finish_step(step)
 
-    @Slot()
-    def complete_review(self) -> None:
-        if self.running and self.prev_step in (AutolabelSequence.PROMPT_GENERATE, AutolabelSequence.MODEL_GENERATE):
-            self.running = False
-            self.prev_step = AutolabelSequence.REVIEW
-            self.step_finished.emit(self.prev_step)
+    def generate(self, model: PETDINO | RTDETRv4, options: dict, **inputs) -> None:
+        """미라벨 이미지의 검출 결과를 원본 픽셀 XYWH 후보로 전달합니다."""
+        from PIL import Image
+        from torchvision.ops import batched_nms, clip_boxes_to_image
+
+        targets = [(i, r) for i, r in enumerate(self.bank.records) if not r.labels and not r.is_normal]
+        predictions = []
+        for n, (idx, record) in enumerate(targets, 1):
+            with Image.open(record.image_path) as image:
+                result = model.predict(images=image.convert("RGB"), confidence=options["confidence"], **inputs)[0]
+                boxes = clip_boxes_to_image(result["boxes"].float(), (image.height, image.width))
+            scores, classes = result["scores"].float(), result["labels"].long()
+            keep = batched_nms(boxes, scores, classes, options["iou"])
+            for i in keep.tolist():
+                x, y, right, bottom = boxes[i].tolist()
+                class_id = int(classes[i])
+                if not 0 <= class_id < len(options["classes"]):
+                    raise ValueError(f"프로젝트에 없는 클래스 ID입니다: {class_id}")
+                if right > x and bottom > y:
+                    predictions.append(Prediction(idx, class_id, (x, y, right - x, bottom - y), float(scores[i])))
+            self.progress_changed.emit(n, len(targets))
+        self.predictions_ready.emit(predictions)
+
+    def save_training_result(self, version: int, previous_score: float | None, options: dict) -> None:
+        """동일 검증 분할에서 더 높은 AP를 기록한 모델을 다음 추론에 사용합니다."""
+        output = self.detector.config.runtime.output_dir
+        score = float(self.detector.best_score)
+        if not isfinite(score) or (previous_score is not None and not isfinite(previous_score)):
+            raise ValueError("검증 점수를 확인하세요.")
+        weights = output / f"best_v{version}.pth"
+        if not weights.is_file() or not weights.stat().st_size:
+            raise FileNotFoundError(weights)
+        size = options["selection"]["model_size"]
+        best_version, best_score = version, score
+        if previous_score is not None and previous_score >= score:
+            weights = options["weights"]
+            size = options["previous"]["size"]
+            best_version = options["previous"].get("best_version")
+            best_score = previous_score
+
+        info = dict(
+            project=options["project"], classes=options["classes"], size=size,
+            dataset_version=version, split=self.bank.split_paths(),
+            score=score, previous_score=previous_score, best_score=best_score,
+            best_version=best_version, weights=str(weights.relative_to(output.parent)),
+        )
+        temporary = output / "detector.json.tmp"
+        temporary.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary.replace(output / "detector.json")
+        self.best_version, self.best_score = best_version, best_score
+        self.training_finished.emit(info)
+
+    @Slot(object, float, int)
+    def complete_review(self, labels: dict[Path, list[Label]], validation_ratio: float, seed: int) -> None:
+        if self.active_step != S.REVIEW:
+            return
+        try:
+            self.bank.create_version(labels, validation_ratio=validation_ratio, seed=seed)
+        except Exception as exc:
+            self.fail_step(f"REVIEW - {exc}")
+            return
+        self.finish_step(S.REVIEW)

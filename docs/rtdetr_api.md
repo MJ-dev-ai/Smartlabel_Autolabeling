@@ -1,8 +1,13 @@
 # RTDETRv4 실행 API
 
 `RTDETRConfig`는 설정만, `RTDETRv4(nn.Module)`는 모델과 실행 객체를 관리합니다.
-`AutolabelPipeline`은 같은 검출기로 학습·검증·검출을 순차 실행합니다.
-UI의 직접 학습 연결은 끊어진 상태이며 학습 버튼도 비활성 상태입니다.
+`AutolabelPipeline`이 DatasetBank를 관리합니다. READY에서는 모델을 만들지 않습니다.
+App은 실행 요청 시 GUI 선택값을 복사합니다. ModelLoader가 작업 스레드에서 모델을 생성하면
+Pipeline이 그 인스턴스의 `predict()`, `val()`, `fit()`을 직접 호출합니다.
+
+초기 추론 시 Pipeline은 이미지 경로와 라벨로 Bank를 구성합니다. 검수 완료 시 확정 라벨로
+새 버전을 만들고, TRAIN 요청 시 해당 버전의 학습·검증 데이터와 정수 버전을 전달합니다.
+학습을 재시도해도 다음 검수 완료 전까지 데이터 버전은 유지됩니다.
 
 ## 설정과 데이터
 
@@ -17,11 +22,19 @@ cfg = RTDETRConfig.from_selection('fast', 'S', 640, classes=['Scratch', 'Dent'])
 # 필요한 직접 수정은 모드 선택 이후, 모델 생성 전에 수행합니다.
 cfg.scheduler.total_epochs = 20
 cfg.runtime.output_dir = Path('output/round_1')
-bank = DatasetBank(image_paths, labels)  # labels: Path -> [(id, class_id, (x,y,w,h))]
-cfg.runtime.dataset_version = bank.create_version(
+detector = RTDETRv4(cfg, device='cuda:0')
+
+# Pipeline이 담당하는 데이터 준비를 단독 실행 예제로 표시합니다.
+bank = DatasetBank(image_paths, labels)
+version = bank.create_version(
     labels, validation_ratio=cfg.runtime.validation_ratio, seed=cfg.runtime.seed,
 )
-detector = RTDETRv4(cfg, bank=bank, device='cuda:0')
+detector.start_training_round(
+    dataset_version=version,
+    train_dataset=bank.build_dataset('train', version=version),
+    val_dataset=bank.build_dataset('val', version=version),
+    output_dir=cfg.runtime.output_dir,
+)
 ```
 
 `RTDETRConfig()` 생성 시에는 파일을 읽거나 설정을 빌드하지 않습니다.
@@ -45,9 +58,8 @@ Teacher는 기본 DINOv3 ViT-B/16이며 증류 관련 계수는 모델별 YAML�
 만듭니다. 생성자와 fit에는 mode 인자가 없으므로 설정을 다시 덮어쓰지 않습니다.
 
 Bank 버전은 분할 인덱스만 보관하고 라벨은 최신 값을 사용합니다.
-로더 생성 시 라벨 스냅샷을 복사합니다. 새 확정 이미지 경로도 create_version에서 등록합니다.
-`dataset_version=None`이면 첫 로더 생성 시 현재 버전을 고정합니다.
-외부 COCO JSON 경로 대신 Bank에서 검증 정답을 메모리로 구성합니다.
+`build_dataset()`이 라벨 스냅샷을 복사합니다. 새 확정 이미지 경로도 create_version에서 등록합니다.
+검출기는 전달받은 데이터에 모델별 변환을 적용하고 검증 정답을 메모리로 구성합니다.
 
 ## 모델 호출
 
@@ -63,13 +75,28 @@ Teacher는 항상 eval 상태이고 Optimizer와 EMA에는 Student만 포함합�
 
 ## 저장·취소·재개
 
-학습은 last.pth, AP 기준 best.pth, 주기별 checkpointNNNN.pth를 저장합니다.
+앱은 학습 요청마다 모델 저장 폴더에 `run_날짜_시간_마이크로초` 폴더를 만듭니다.
+이전 선택 모델이 있으면 이번 검증 데이터로 다시 평가합니다. 신규 모델의 최고 mAP@50:95가
+더 높을 때만 교체하며 동점이면 이전 모델을 유지합니다. 완료된 회차의 `detector.json`에는
+선택된 가중치의 상대 경로, 모델 크기, 두 점수, 버전과 학습·검증 이미지 경로를 기록합니다.
+다음 실행에서 이 기록으로 분할을 복원하며 라벨은 현재 파일과 화면의 확정값을 사용합니다.
+
+학습은 마지막 상태를 `last.pth`에, AP 기준 최고 가중치를 학습 데이터셋 버전별로
+`best_v{버전}.pth`에 저장합니다. 같은 폴더에서 V2와 V3를 학습하면
+`best_v2.pth`와 `best_v3.pth`가 각각 남습니다. 주기별 저장 파일은 `checkpointNNNN.pth`입니다.
 설정, Student/EMA, Optimizer, Scaler, 증류 가중치, epoch, 난수 상태와 데이터 식별값을
 포함합니다. Teacher와 Bank 자체는 별도 준비해야 합니다.
 
 ```python
 checkpoint = Path('output/round_1/last.pth')
-detector = RTDETRv4.from_checkpoint(checkpoint, bank=bank, device='cuda:0')
+detector = RTDETRv4.from_checkpoint(checkpoint, device='cuda:0')
+version = detector.config.runtime.dataset_version
+detector.start_training_round(
+    dataset_version=version,
+    train_dataset=bank.build_dataset('train', version=version),
+    val_dataset=bank.build_dataset('val', version=version),
+    output_dir=detector.config.runtime.output_dir,
+)
 detector.fit(resume=checkpoint)
 ```
 

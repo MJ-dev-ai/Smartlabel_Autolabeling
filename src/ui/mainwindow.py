@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from config import config
-from src.core.autolabel_pipeline import NEXT_STEPS, AutolabelSequence
+from src.core.autolabel_pipeline import AutolabelSequence, Prediction
 from src.core.label_io import Label, save_labels
 from src.core.logger import logger
 from src.core.ui_worker import FolderWorker
@@ -42,14 +42,15 @@ class MainWindow(MainUI):
         self.visible_rows = []
         self.totals = Counter()
         self.reference_count = 0
+        self.predictions: list[Prediction] = []
         self.trained_model_path: Path | None = None
+        self.trained_model_info = {}
         self.project_path: Path | None = None
-        self.prev_step = AutolabelSequence.IDLE
-        self.pipeline_busy = False
-        self.connected_steps = set()
+        self.available_steps: set[AutolabelSequence] = set()
 
         self.file_filter_cmb.addItem("정상 (빈 TXT)")
         self.connect_ui()
+        self.set_input_controls_enabled(True)
         self.setup_training_ui()
         self.filter_files()
         self.on_open_project_btn(_project_yml=config.DEFAULT_PROJECT)
@@ -273,9 +274,6 @@ class MainWindow(MainUI):
         self.next_image_btn.setEnabled(bool(self.visible_rows) and idx < self.visible_rows[-1])
         self.save_labels_btn.setEnabled(bool(self.modified_images))
         self.update_labeling_panel()
-        self.rescan_files_btn.setEnabled(bool(self.image_path_le.text()))
-        self.open_label_folder_btn.setEnabled(bool(count))
-        self.explorer_label_folder_btn.setEnabled(bool(count))
         summary = f"이미지 {count}장" if count else "이미지 없음"
         self.image_summary_lbl.setText(f"{summary}    ·    미저장 {len(self.modified_images)}장")
         if idx >= 0 and not self.files_tv.isRowHidden(idx):
@@ -353,8 +351,6 @@ class MainWindow(MainUI):
 
     def on_open_project_btn(self, _project_yml: Path | None = None) -> None:
         """프로젝트와 선택지를 검증한 뒤 화면에 적용한다."""
-        if self.pipeline_busy:
-            return
         if not _project_yml:
             selected, _ = QFileDialog.getOpenFileName(
                 self, "프로젝트 열기", str(config.PROJECTS), "YAML Files (*.yml *.yaml)"
@@ -371,8 +367,6 @@ class MainWindow(MainUI):
             self.log("ERROR", f"프로젝트 로드 실패 · {exc}")
             return
 
-        if self.prev_step != AutolabelSequence.IDLE:
-            self.step_requested.emit(AutolabelSequence.IDLE)
         num_classes = len(class_names)
         self.project_path = project_yml.resolve()
         self.class_names = class_names
@@ -389,6 +383,7 @@ class MainWindow(MainUI):
             self.file_filter_cmb.setCurrentText(current_filter)
         self.files_model.setColumnCount(2 + num_classes)
         self.files_model.setHorizontalHeaderLabels(["이미지명", "합계", *class_names])
+        self.step_requested.emit(AutolabelSequence.IDLE)
         self.update_file_explorer()
         self.image_canvas.set_classes(class_names)
         self.class_cmb.setCurrentIndex(0)
@@ -420,8 +415,6 @@ class MainWindow(MainUI):
             self.load_folder(Path(self.image_path_le.text()), Path(self.label_path_le.text()))
 
     def load_folder(self, image_dir, label_dir, labels_only=False):
-        if self.pipeline_busy:
-            return
         if not self.confirm_changes():
             return
         selected = self.image_paths[self.current_image_index] if self.current_image_index >= 0 else None
@@ -451,8 +444,6 @@ class MainWindow(MainUI):
             self.log("ERROR", f"폴더 로드 실패 · {worker.error}")
             return
 
-        if self.prev_step != AutolabelSequence.IDLE:
-            self.step_requested.emit(AutolabelSequence.IDLE)
         self.image_paths = worker.images
         self.label_paths = worker.paths
         self.labels = worker.labels
@@ -466,6 +457,8 @@ class MainWindow(MainUI):
         self.image_canvas.clear_image()
         self.image_path_le.setText(str(image_dir))
         self.label_path_le.setText(str(label_dir))
+        self.set_input_controls_enabled(True)
+        self.step_requested.emit(AutolabelSequence.IDLE)
         with QSignalBlocker(self.file_search_le), QSignalBlocker(self.file_filter_cmb):
             self.file_search_le.clear()
             self.file_filter_cmb.setCurrentIndex(0)
@@ -476,9 +469,44 @@ class MainWindow(MainUI):
         self.log("INFO", f"이미지 {len(self.image_paths)}장 · 라벨 파일 {len(self.label_paths)}개 로드 완료")
         self.show_image(self.image_paths.index(selected) if selected in self.image_paths else 0)
 
+    def set_input_controls_enabled(self, enabled: bool) -> None:
+        for widget in (self.auto_settings_frm, self.filter_frm,
+                       self.open_project_btn, self.open_image_folder_btn, self.explorer_image_folder_btn):
+            widget.setEnabled(enabled)
+        self.rescan_files_btn.setEnabled(enabled and bool(self.image_path_le.text()))
+        self.open_label_folder_btn.setEnabled(enabled and bool(self.image_paths))
+        self.explorer_label_folder_btn.setEnabled(enabled and bool(self.image_paths))
+
+    def update_progress(self, current: int, total: int) -> None:
+        percent = current * 100 // total if total else 0
+        self.auto_pgb.setValue(percent)
+        self.auto_progress_lbl.setText(f"{percent}%")
+        if self.work_state_lbl.text() == "TRAINING":
+            self.processed_images_title_lbl.setText("학습 Epoch")
+            self.processed_images_lbl.setText(f"{current} / {total}")
+        else:
+            self.processed_images_title_lbl.setText("처리 이미지")
+            self.processed_images_lbl.setText(f"{current} / {total}장")
+
+    def set_predictions(self, predictions: list[Prediction]) -> None:
+        self.predictions = predictions
+        count = f"{len(predictions):,}개"
+        self.generated_labels_lbl.setText(count)
+        self.pending_labels_lbl.setText(count)
+        self.review_hint_lbl.setText(f"검수 대기 {count}")
+        if self.work_state_lbl.text() == "AUTO_LABELING":
+            self.log("INFO", f"라벨 후보 {count} 생성 완료")
+
+    def show_training_result(self, info: dict) -> None:
+        previous = info["previous_score"]
+        comparison = f" · 이전 모델 {previous:.4f}" if previous is not None else ""
+        self.log("INFO", f"V{info['dataset_version']} mAP {info['score']:.4f}{comparison} · "
+                         f"선택 {Path(info['weights']).name} ({info['best_score']:.4f})")
+
     def find_trained_model(self) -> None:
         """저장 폴더에서 현재 프로젝트와 클래스가 일치하는 최근 완료 모델을 찾는다."""
         self.trained_model_path = None
+        self.trained_model_info = {}
         folder = self.model_path_le.text().strip()
         if self.project_path and folder:
             for record in sorted(Path(folder).glob("run_*/detector.json"), reverse=True):
@@ -488,10 +516,24 @@ class MainWindow(MainUI):
                             or info["classes"] != self.class_names
                             or info["size"] not in ("S", "M", "L")):
                         continue
-                    for name in ("best.pth", "best_stg2.pth", "best_stg1.pth", "last.pth"):
-                        path = record.parent / name
+                    if "weights" in info:
+                        path = Path(folder) / info["weights"]
+                        if not path.resolve().is_relative_to(Path(folder).resolve()):
+                            continue
+                        candidates = [path]
+                    else:
+                        versions = []
+                        for path in record.parent.glob("best_v*.pth"):
+                            version = path.stem.removeprefix("best_v")
+                            if version.isdecimal():
+                                versions.append((int(version), path))
+                        candidates = [path for _, path in sorted(versions, reverse=True)]
+                        candidates.extend(record.parent / name for name in
+                                          ("best.pth", "best_stg2.pth", "best_stg1.pth", "last.pth"))
+                    for path in candidates:
                         if path.is_file() and path.stat().st_size:
                             self.trained_model_path = path
+                            self.trained_model_info = info
                             self.trained_size = info["size"]
                             break
                 except (OSError, ValueError, KeyError, TypeError):
@@ -504,12 +546,11 @@ class MainWindow(MainUI):
         """전체 데이터 기준으로 참조 박스 수와 학습 상태를 표시한다."""
         ready = self.project_path is not None and bool(self.image_paths) and self.reference_count > 0
         step = AutolabelSequence
-        if not self.pipeline_busy and self.prev_step != step.FINISH:
-            if not ready and self.prev_step != step.IDLE:
-                self.step_requested.emit(step.IDLE)
-            elif ready and self.prev_step in (step.IDLE, step.INITIALIZE):
-                self.step_requested.emit(step.READY)
-        enabled = set() if self.pipeline_busy else NEXT_STEPS[self.prev_step] & self.connected_steps
+        enabled = self.available_steps
+        if ready and step.READY in enabled:
+            self.step_requested.emit(step.READY)
+        elif not ready and step.IDLE in enabled:
+            self.step_requested.emit(step.IDLE)
         detector = self.trained_model_path is not None
         self.generation_model_lbl.setText(f"RT-DETRv4-{self.trained_size}" if detector else "PET-DINO")
         self.generation_model_lbl.setToolTip(
@@ -517,7 +558,7 @@ class MainWindow(MainUI):
         )
         action = self.start_auto_labeling_btn if detector else self.generate_initial_labels_btn
         self._generation.setCurrentWidget(action)
-        self.generate_initial_labels_btn.setText(f"초기 라벨 후보 생성 (참조 {self.reference_count:,}개)")
+        self.generate_initial_labels_btn.setText("초기 라벨 후보 생성")
         self.review_hint_lbl.setText(f"검수 대기 {self.pending_labels_lbl.text()}")
         self.training_hint_lbl.setText(f"이미지 {len(self.labels):,}장  ·  라벨 {self.reference_count:,}개")
         remaining = len(self.image_paths) - len(self.labels)
@@ -532,7 +573,7 @@ class MainWindow(MainUI):
         else:
             hint = f"미라벨 이미지 {remaining:,}장"
         self.generation_hint_lbl.setText(hint)
-        self.cancel_pipeline_action.setEnabled(not self.pipeline_busy and self.prev_step != step.FINISH)
+        self.cancel_pipeline_action.setEnabled(step.FINISH in enabled)
         self.generate_initial_labels_btn.setEnabled(remaining > 0 and not detector and step.PROMPT_GENERATE in enabled)
         self.start_auto_labeling_btn.setEnabled(remaining > 0 and detector and step.MODEL_GENERATE in enabled)
         self.start_review_btn.setEnabled(step.REVIEW in enabled)
@@ -543,6 +584,8 @@ class MainWindow(MainUI):
 
     def setup_training_ui(self) -> None:
         """학습 설정 화면의 기본값과 선택 동작을 준비한다."""
+        self.confidence_slider.setValue(50)
+        self.iou_slider.setValue(45)
         self.model_path_le.setText(str(config.WEIGHTS))
         self.training_mode_cmb.currentIndexChanged.connect(self.select_training_mode)
         self.model_path_le.editingFinished.connect(self.find_trained_model)
@@ -627,10 +670,6 @@ class MainWindow(MainUI):
         dialog.deleteLater()
 
     def closeEvent(self, event):
-        if self.pipeline_busy:
-            self.log("WARNING", "현재 작업이 완료된 후 종료할 수 있습니다.")
-            event.ignore()
-            return
         if not self.confirm_changes():
             event.ignore()
             return

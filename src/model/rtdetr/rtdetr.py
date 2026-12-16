@@ -21,7 +21,7 @@ from torch import nn
 from torchvision.transforms import functional as TF
 
 from config.config import RTDETR
-from src.core.dataset_bank import DatasetBank
+from src.core.dataset_bank import LabelingDataset
 from src.core.logger import logger
 from src.model.rtdetr.build_config import RTDETRConfig, _engine
 
@@ -51,11 +51,10 @@ class RTDETRv4(nn.Module):
     def __init__(
         self, config: RTDETRConfig | None = None,
         device: str | torch.device | None = None,
-        bank: DatasetBank | None = None,
     ) -> None:
         super().__init__()
-        self.bank = bank
-        self._dataset_version = None
+        self.train_dataset: LabelingDataset | None = None
+        self.val_dataset: LabelingDataset | None = None
         self.config = deepcopy(config) if config is not None else RTDETRConfig().build_default_config()
         self.model = None
         self.postprocessor = None
@@ -154,23 +153,13 @@ class RTDETRv4(nn.Module):
             ).to(self.device)
 
     def prepare_loader(self, split: str) -> None:
-        """Bank의 Config 지정 버전에서 학습 또는 검증 로더를 준비합니다."""
+        """현재 회차의 데이터에 모델별 변환을 적용해 로더를 준비합니다."""
         if split not in ('train', 'val'):
             raise ValueError('split은 train 또는 val이어야 합니다.')
-        if self.bank is None:
-            raise ValueError('학습·검증에 사용할 DatasetBank를 지정하세요.')
+        dataset = self.train_dataset if split == 'train' else self.val_dataset
         version = self.config.runtime.dataset_version
-        if version is None:
-            version = self.bank.current_version
-            self.config.runtime.dataset_version = version
-        if type(version) is not int or version not in self.bank.versions:
-            raise ValueError(f'데이터 버전이 없습니다: {version}')
-        dataset_key = (id(self.bank), version)
-        if self._dataset_version != dataset_key:
-            if self.optimizer is not None:
-                raise ValueError('새 버전은 start_training_round()로 시작하세요.')
-            self.train_loader = self.val_loader = self.evaluator = None
-            self._dataset_version = dataset_key
+        if dataset is None:
+            raise ValueError('start_training_round()로 학습·검증 데이터와 버전을 전달하세요.')
         name = f'{split}_loader'
         if getattr(self, name) is not None:
             return
@@ -181,9 +170,7 @@ class RTDETRv4(nn.Module):
         for spec in options.pop('ops'):
             ops.append(getattr(transforms, spec.pop('type'))(**spec))
         data = _engine('data')
-        dataset = self.bank.build_dataset(
-            split, transforms.Compose(ops=ops, **options), version=version,
-        )
+        dataset.transforms = transforms.Compose(ops=ops, **options)
         if not len(dataset):
             raise ValueError(f'버전 {version}의 {split} 데이터가 비어 있습니다.')
         for labels in dataset.labels.values():
@@ -359,7 +346,7 @@ class RTDETRv4(nn.Module):
                 if output is not None:
                     self.save_checkpoint(output / 'last.pth')
                     if improved:
-                        self.save_checkpoint(output / 'best.pth')
+                        self.save_checkpoint(output / f'best_v{cfg.runtime.dataset_version}.pth')
                     if (epoch + 1) % cfg.runtime.checkpoint_freq == 0:
                         self.save_checkpoint(output / f'checkpoint{epoch:04}.pth')
             except Exception:
@@ -373,20 +360,22 @@ class RTDETRv4(nn.Module):
         return history
 
     def start_training_round(
-        self, dataset_version: int, *, output_dir: Path | None = None,
+        self, dataset_version: int, train_dataset: LabelingDataset, val_dataset: LabelingDataset,
+        *, output_dir: Path | None = None,
     ) -> None:
-        """Student·Teacher·Bank를 유지하고 새 회차의 학습 상태를 초기화합니다.
+        """Student·Teacher를 유지하고 새 회차의 데이터와 버전을 설정합니다.
 
         output_dir 미지정 시 파일을 저장하지 않습니다. 구조 변경에는 새 모델이 필요합니다.
         """
-        if self.bank is None or type(dataset_version) is not int or dataset_version not in self.bank.versions:
-            raise ValueError('Bank에 존재하는 데이터 버전을 지정하세요.')
+        if type(dataset_version) is not int or dataset_version < 0:
+            raise ValueError('데이터 버전은 0 이상의 정수여야 합니다.')
+        self.train_dataset = train_dataset
+        self.val_dataset = val_dataset
         self.config.runtime.dataset_version = dataset_version
         self.config.runtime.output_dir = output_dir
         for name in ('optimizer', 'scheduler', 'scaler', 'ema', 'criterion',
                      'train_loader', 'val_loader', 'evaluator'):
             setattr(self, name, None)
-        self._dataset_version = None
         self._pending_validation = None
         self._interrupted = False
         self.last_epoch = -1
@@ -503,7 +492,6 @@ class RTDETRv4(nn.Module):
     @classmethod
     def from_checkpoint(
         cls, path: Path, device: str | torch.device | None = None, use_ema: bool = True,
-        bank: DatasetBank | None = None,
     ) -> RTDETRv4:
         """저장된 모델 설정으로 객체를 생성하고 검출용 가중치를 복원합니다."""
         state = torch.load(path, map_location='cpu', weights_only=True)
@@ -513,7 +501,7 @@ class RTDETRv4(nn.Module):
         cfg.common.weights = None
         if pretrained is not None:
             cfg.student.backbone['pretrained'] = False
-        instance = cls(cfg, device=device, bank=bank)
+        instance = cls(cfg, device=device)
         instance.config.common.weights = weights
         if pretrained is not None:
             instance.config.student.backbone['pretrained'] = pretrained
