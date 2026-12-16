@@ -38,7 +38,6 @@ from PySide6.QtWidgets import (QGraphicsView, QGraphicsScene, QGraphicsPixmapIte
 from enum import Enum, auto
 from config.config import ROOT, IMAGE_EXTENSIONS
 
-
 class InteractionState(Enum):
     IDLE = auto()
     PANNING = auto()
@@ -87,11 +86,14 @@ class ImageCanvas(QGraphicsView):
     image_size_changed = Signal(QRectF)
     pointer_moved = Signal(QPointF)
 
-    def __init__(self, parent, root_path: Path | None=None, class_names: list[str] | None = None):
+    def __init__(self, parent, root_path: Path | None=None, class_names: list[str] | None = None, labelable = True):
         super().__init__(parent)
 
         # Root Path
         self._root_path = (ROOT / root_path).resolve() if root_path is not None else ROOT
+
+        # Labelable
+        self.labelable = labelable
 
         # Graphics Scene
         self._scene = QGraphicsScene(self)
@@ -307,7 +309,7 @@ class ImageCanvas(QGraphicsView):
     def contextMenuEvent(self, event: QContextMenuEvent) -> None:
         """우클릭한 박스 또는 키보드로 메뉴를 요청한 현재 선택 박스를 편집합니다."""
         event.accept()
-        if self.state not in (InteractionState.IDLE, InteractionState.SELECTED):
+        if not self.labelable or self.state not in (InteractionState.IDLE, InteractionState.SELECTED):
             return
         if event.reason() == QContextMenuEvent.Reason.Mouse:
             label_id = self._label_at(self.mapToScene(event.pos()), include_inside=True)
@@ -325,7 +327,7 @@ class ImageCanvas(QGraphicsView):
 
     def _on_box_action(self, action: QAction) -> None:
         """선택된 박스의 클래스가 달라지거나 박스가 삭제될 때만 GUI에 알립니다."""
-        if self.state != InteractionState.SELECTED:
+        if not self.labelable or self.state != InteractionState.SELECTED:
             return
         if action == self._delete_action:
             self._delete_selected_label()
@@ -370,7 +372,7 @@ class ImageCanvas(QGraphicsView):
     def keyPressEvent(self, event):
         ctrl_pressed = (event.modifiers() & Qt.KeyboardModifier.ControlModifier)
         if event.key() == Qt.Key.Key_Delete and (
-            self.state != InteractionState.SELECTED or event.isAutoRepeat()
+            not self.labelable or self.state != InteractionState.SELECTED or event.isAutoRepeat()
         ):
             event.accept()
             return
@@ -449,6 +451,9 @@ class ImageCanvas(QGraphicsView):
             self.state = InteractionState.PANNING
             self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
         elif button == Qt.MouseButton.LeftButton:
+            if not self.labelable:
+                event.accept()
+                return
             # 작은 박스에서 핸들이 겹치면 가장 가까운 핸들을 선택합니다.
             nearest = float("inf")
             for handle, marker in self._handles.items():
@@ -498,6 +503,16 @@ class ImageCanvas(QGraphicsView):
             horizontal.setValue(horizontal.value() - delta.x())
             vertical.setValue(vertical.value() - delta.y())
             self._last_pos = pos
+            return
+
+        # 드래그 도중 편집이 비활성화되면 변경 전 박스로 복원합니다.
+        if not self.labelable:
+            if self.state == InteractionState.UPDATING:
+                class_id, item = self._label_items[self._selected_label_id]
+                item.setRect(self._resize_origin)
+                self._style_label(item, class_id)
+            self._show_selection(self._resize_origin)
+            self._finish_drag()
             return
 
         bounds = self._image_item.boundingRect()
