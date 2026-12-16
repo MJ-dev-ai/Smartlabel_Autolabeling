@@ -61,40 +61,6 @@ Bank 버전은 분할 인덱스만 보관하고 라벨은 최신 값을 사용�
 Teacher는 항상 eval 상태이고 Optimizer와 EMA에는 Student만 포함합니다.
 한 인스턴스의 작업은 동시에 실행하지 않습니다.
 
-## 파이프라인
-
-```python
-from src.core.autolabel_pipeline import AutolabelPipeline, AutolabelSequence as Step
-
-pipeline = AutolabelPipeline(detector=detector)
-pipeline.set_inputs(reference_count=2, trainable_count=10, pending_count=0, has_model=True)
-pipeline.set_prediction_inputs([(record_index, image_path)])
-pipeline.start()
-pipeline.step_changed.emit(Step.INITIALIZE)
-# step_finished(INITIALIZE)로 READY를 확인한 뒤 하나씩 요청합니다.
-# pipeline.step_changed.emit(Step.TRAIN)          -> detector.fit()
-# pipeline.step_changed.emit(Step.EVAL)           -> detector.val()
-# pipeline.step_changed.emit(Step.MODEL_GENERATE) -> detector.predict()
-# pipeline.step_changed.emit(Step.FINISH)         -> 취소 요청 후 종료
-```
-
-training_progress, evaluation_ready, predictions_ready 신호를 UI에서 받습니다.
-검출 결과는 전달받은 이미지 인덱스를 유지하고 XYWH로 변환하며 PENDING 상태입니다.
-자동으로 정답에 반영하지 않습니다. 검수 후 확정 라벨로 Bank 버전을 만들고,
-READY 상태에서 다음 회차를 준비합니다.
-
-```python
-version = bank.create_version(confirmed_labels, validation_ratio=cfg.runtime.validation_ratio)
-detector.start_training_round(version, output_dir=Path('output/round_2'))
-# set_inputs를 갱신한 뒤 TRAIN 요청
-```
-
-새 회차는 Student·Teacher·Bank를 유지하고 Optimizer·Scheduler·EMA·로더·epoch를 초기화합니다.
-output_dir 미지정 시 새 회차 파일은 저장하지 않습니다.
-검수 중에는 set_inputs 갱신 후 review_finished를 보내 READY로 돌아옵니다.
-PROMPT_GENERATE와 검수 결과의 Bank 반영은 호출 측 작업입니다.
-actions에 지정한 콜백은 내장 작업보다 우선하므로 직접 실행과 중복 등록하지 않습니다.
-
 ## 저장·취소·재개
 
 학습은 last.pth, AP 기준 best.pth, 주기별 checkpointNNNN.pth를 저장합니다.
