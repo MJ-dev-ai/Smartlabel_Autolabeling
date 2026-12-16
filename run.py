@@ -1,14 +1,11 @@
 import sys
 
-from PySide6.QtWidgets import QApplication
-
-from src.ui.mainwindow import MainWindow
+from app.app import App
 
 
 def main() -> int:
-    app = QApplication(sys.argv)
-    window = MainWindow()
-    window.show()
+    app = App(sys.argv)
+    app.window.show()
     return app.exec()
 
 

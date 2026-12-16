@@ -23,7 +23,6 @@ Human-in-the-Loop 기반 오토라벨링 파이프라인입니다.
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum, auto
-from threading import Event, Lock
 
 from PySide6.QtCore import QObject, QThread, Signal, Slot
 
@@ -55,140 +54,73 @@ class AutolabelSequence(Enum):
     ERROR = auto()
 
 
-class AutolabelPipeline(QThread):
-    """요청된 작업 하나만 실행합니다. 대기 중에는 스레드를 재우고 요청을 쌓지 않습니다.
+S = AutolabelSequence
+NEXT_STEPS = {
+    S.IDLE: {S.INITIALIZE, S.READY},
+    S.INITIALIZE: {S.READY},
+    S.READY: {S.PROMPT_GENERATE, S.MODEL_GENERATE},
+    S.PROMPT_GENERATE: {S.REVIEW},
+    S.MODEL_GENERATE: {S.REVIEW},
+    S.REVIEW: {S.TRAIN},
+    S.TRAIN: {S.MODEL_GENERATE},
+    S.ERROR: {S.INITIALIZE, S.READY},
+    S.FINISH: set(),
+}
 
-    actions의 함수는 작업 스레드에서 동기 실행합니다. UI 변경은 Signal로 전달합니다.
-    검수 화면은 step_started(REVIEW)에서 열고 검수 후 review_finished를 보냅니다.
-    """
 
-    step_changed = Signal(AutolabelSequence)
+class AutolabelPipeline(QObject):
+    """App이 소유한 전용 스레드에서 한 단계씩 실행합니다."""
+
     step_started = Signal(AutolabelSequence)
     step_finished = Signal(AutolabelSequence)
-    review_finished = Signal()
     error_occurred = Signal(str)
 
-    def __init__(
-        self,
-        actions: dict[AutolabelSequence, Callable[[], None]] | None = None,
-        parent: QObject | None = None,
-    ) -> None:
-        super().__init__(parent)
+    def __init__(self, actions: dict[AutolabelSequence, Callable[[], None]] | None = None) -> None:
+        super().__init__()
         self._actions = dict(actions or {})
-        self._lock = Lock()
-        self._event = Event()
-        self._review_done = Event()
-        self._closing = False
-        self.cur_step = AutolabelSequence.IDLE
-        self._available: set[AutolabelSequence] = set()
-        self.step_changed.connect(self.change_step)
-        self.review_finished.connect(self.complete_review)
-        self.num_records = 0
-
-    def set_inputs(
-        self,
-        *,
-        reference_count: int,
-        trainable_count: int,
-        pending_count: int,
-        has_model: bool,
-    ) -> None:
-        """데이터 변경 시 참조 박스 수, 확정 이미지 수, 검수 대기 수, 모델 유무를 갱신합니다."""
-        available = set()
-        if reference_count > 0:
-            available.add(AutolabelSequence.PROMPT_GENERATE)
-        if pending_count > 0:
-            available.add(AutolabelSequence.REVIEW)
-        elif trainable_count >= 2 and reference_count > 0:
-            available.add(AutolabelSequence.TRAIN)
-        if has_model:
-            available.add(AutolabelSequence.MODEL_GENERATE)
-        with self._lock:
-            self._available = available
-
-    def _allowed_steps(self) -> set[AutolabelSequence]:
-        if self._closing:
-            return set()
-        steps = {AutolabelSequence.FINISH}
-        if self.cur_step in (AutolabelSequence.IDLE, AutolabelSequence.ERROR):
-            steps.add(AutolabelSequence.INITIALIZE)
-        elif self.cur_step == AutolabelSequence.READY:
-            steps.update(self._available)
-        return steps
-
-    @property
-    def allowed_steps(self) -> set[AutolabelSequence]:
-        """GUI가 버튼 활성화에 사용할 수 있는 현재 요청 목록입니다."""
-        with self._lock:
-            return self._allowed_steps()
+        self.prev_step = AutolabelSequence.IDLE
+        self.running = False
 
     @Slot(AutolabelSequence)
-    def change_step(self, step: AutolabelSequence) -> bool:
-        """전환 가능한 요청만 수락합니다. 종료 요청은 진행 중인 작업이 끝난 뒤 처리합니다."""
-        with self._lock:
-            if step not in self._allowed_steps():
-                return False
-            if step == AutolabelSequence.FINISH:
-                self._closing = True
-                self._review_done.set()
-                if self.cur_step not in (
-                    AutolabelSequence.IDLE,
-                    AutolabelSequence.READY,
-                    AutolabelSequence.ERROR,
-                ):
-                    return True
-            if step == AutolabelSequence.REVIEW:
-                self._review_done.clear()
-            self.cur_step = step
-            self._event.set()
-            return True
+    def run(self, step: AutolabelSequence) -> None:
+        seq = AutolabelSequence
+        if self.running or self.prev_step == seq.FINISH:
+            return
+        if step == seq.FINISH:
+            self.prev_step = step
+            QThread.currentThread().quit()
+            return
 
-    @Slot()
-    def complete_review(self) -> None:
-        """검수 중에만 GUI의 완료 이벤트를 반영합니다."""
-        with self._lock:
-            if self.cur_step == AutolabelSequence.REVIEW:
-                self._review_done.set()
+        if step not in NEXT_STEPS[self.prev_step] and step != seq.IDLE:
+            return
 
-    def run(self) -> None:
-        """작업이 끝나면 READY로 복귀하고 다음 요청을 기다립니다."""
-        while True:
-            self._event.wait()
-            with self._lock:
-                self._event.clear()
-                step = self.cur_step
-
+        self.running = True
+        if step in (seq.IDLE, seq.READY, seq.ERROR):
+            pass
+        else:
             self.step_started.emit(step)
-            error = None
             try:
                 action = self._actions.get(step)
                 if action is not None:
                     action()
-                elif step in (
-                    AutolabelSequence.PROMPT_GENERATE,
-                    AutolabelSequence.TRAIN,
-                    AutolabelSequence.MODEL_GENERATE,
-                ):
+                elif step not in (seq.INITIALIZE, seq.REVIEW):
                     raise RuntimeError(f"{step.name} 작업 함수가 연결되지 않았습니다.")
-                if step == AutolabelSequence.REVIEW:
-                    self._review_done.wait()
             except Exception as exc:
-                error = f"{step.name} - {exc}"
-
-            with self._lock:
-                cancelled = self._closing and step == AutolabelSequence.REVIEW
-                if step == AutolabelSequence.FINISH:
-                    if error:
-                        self.cur_step = AutolabelSequence.ERROR
-                elif self._closing:
-                    self.cur_step = AutolabelSequence.FINISH
-                    self._event.set()
-                else:
-                    self.cur_step = AutolabelSequence.ERROR if error else AutolabelSequence.READY
-
-            if error:
-                self.error_occurred.emit(error)
-            elif not cancelled:
-                self.step_finished.emit(step)
-            if step == AutolabelSequence.FINISH:
+                # 실패한 작업은 완료 처리하지 않아 같은 단계부터 재시도할 수 있습니다.
+                self.running = False
+                self.error_occurred.emit(f"{step.name} - {exc}")
                 return
+            if step == seq.REVIEW:
+                # 검수 결과가 데이터 뱅크에 반영될 때까지 다른 작업을 받지 않습니다.
+                return
+
+        self.running = False
+        self.prev_step = step
+        self.step_finished.emit(step)
+
+    @Slot()
+    def complete_review(self) -> None:
+        if self.running and self.prev_step in (AutolabelSequence.PROMPT_GENERATE, AutolabelSequence.MODEL_GENERATE):
+            self.running = False
+            self.prev_step = AutolabelSequence.REVIEW
+            self.step_finished.emit(self.prev_step)

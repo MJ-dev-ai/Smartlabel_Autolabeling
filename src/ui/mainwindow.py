@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 import yaml
-from PySide6.QtCore import QSignalBlocker
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QAction, QKeySequence, QStandardItem
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QFileDialog, QLabel,
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from config import config
+from src.core.autolabel_pipeline import NEXT_STEPS, AutolabelSequence
 from src.core.label_io import Label, save_labels
 from src.core.logger import logger
 from src.core.ui_worker import FolderWorker
@@ -24,6 +25,9 @@ from src.ui.main_ui import MainUI
 
 
 class MainWindow(MainUI):
+    step_requested = Signal(AutolabelSequence)
+    review_finished = Signal()
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
 
@@ -40,6 +44,9 @@ class MainWindow(MainUI):
         self.reference_count = 0
         self.trained_model_path: Path | None = None
         self.project_path: Path | None = None
+        self.prev_step = AutolabelSequence.IDLE
+        self.pipeline_busy = False
+        self.connected_steps = set()
 
         self.file_filter_cmb.addItem("정상 (빈 TXT)")
         self.connect_ui()
@@ -61,6 +68,14 @@ class MainWindow(MainUI):
         self.image_canvas.label_class_changed.connect(self.update_label)
         self.save_labels_btn.clicked.connect(self.save_changes)
         self.open_settings_btn.clicked.connect(self.show_settings)
+        self.generate_initial_labels_btn.clicked.connect(lambda: self.step_requested.emit(AutolabelSequence.PROMPT_GENERATE))
+        self.start_auto_labeling_btn.clicked.connect(lambda: self.step_requested.emit(AutolabelSequence.MODEL_GENERATE))
+        self.start_review_btn.clicked.connect(lambda: self.step_requested.emit(AutolabelSequence.REVIEW))
+        self.start_retrain_btn.clicked.connect(lambda: self.step_requested.emit(AutolabelSequence.TRAIN))
+        self.cancel_pipeline_action = QAction("파이프라인 취소", self)
+        self.cancel_pipeline_action.triggered.connect(lambda: self.step_requested.emit(AutolabelSequence.FINISH))
+        self.auto_labeling_frm.setContextMenuPolicy(Qt.ActionsContextMenu)
+        self.auto_labeling_frm.addAction(self.cancel_pipeline_action)
         self.rescan_files_btn.clicked.connect(self.rescan_files)
         self.files_tv.clicked.connect(lambda index: self.show_image(index.row()))
         self.files_tv.activated.connect(lambda index: self.show_image(index.row()))
@@ -338,6 +353,8 @@ class MainWindow(MainUI):
 
     def on_open_project_btn(self, _project_yml: Path | None = None) -> None:
         """프로젝트와 선택지를 검증한 뒤 화면에 적용한다."""
+        if self.pipeline_busy:
+            return
         if not _project_yml:
             selected, _ = QFileDialog.getOpenFileName(
                 self, "프로젝트 열기", str(config.PROJECTS), "YAML Files (*.yml *.yaml)"
@@ -354,6 +371,8 @@ class MainWindow(MainUI):
             self.log("ERROR", f"프로젝트 로드 실패 · {exc}")
             return
 
+        if self.prev_step != AutolabelSequence.IDLE:
+            self.step_requested.emit(AutolabelSequence.IDLE)
         num_classes = len(class_names)
         self.project_path = project_yml.resolve()
         self.class_names = class_names
@@ -401,6 +420,8 @@ class MainWindow(MainUI):
             self.load_folder(Path(self.image_path_le.text()), Path(self.label_path_le.text()))
 
     def load_folder(self, image_dir, label_dir, labels_only=False):
+        if self.pipeline_busy:
+            return
         if not self.confirm_changes():
             return
         selected = self.image_paths[self.current_image_index] if self.current_image_index >= 0 else None
@@ -430,6 +451,8 @@ class MainWindow(MainUI):
             self.log("ERROR", f"폴더 로드 실패 · {worker.error}")
             return
 
+        if self.prev_step != AutolabelSequence.IDLE:
+            self.step_requested.emit(AutolabelSequence.IDLE)
         self.image_paths = worker.images
         self.label_paths = worker.paths
         self.labels = worker.labels
@@ -479,6 +502,14 @@ class MainWindow(MainUI):
 
     def update_labeling_panel(self) -> None:
         """전체 데이터 기준으로 참조 박스 수와 학습 상태를 표시한다."""
+        ready = self.project_path is not None and bool(self.image_paths) and self.reference_count > 0
+        step = AutolabelSequence
+        if not self.pipeline_busy and self.prev_step != step.FINISH:
+            if not ready and self.prev_step != step.IDLE:
+                self.step_requested.emit(step.IDLE)
+            elif ready and self.prev_step in (step.IDLE, step.INITIALIZE):
+                self.step_requested.emit(step.READY)
+        enabled = set() if self.pipeline_busy else NEXT_STEPS[self.prev_step] & self.connected_steps
         detector = self.trained_model_path is not None
         self.generation_model_lbl.setText(f"RT-DETRv4-{self.trained_size}" if detector else "PET-DINO")
         self.generation_model_lbl.setToolTip(
@@ -490,20 +521,25 @@ class MainWindow(MainUI):
         self.review_hint_lbl.setText(f"검수 대기 {self.pending_labels_lbl.text()}")
         self.training_hint_lbl.setText(f"이미지 {len(self.labels):,}장  ·  라벨 {self.reference_count:,}개")
         remaining = len(self.image_paths) - len(self.labels)
-        if not self.image_paths:
+        if not self.project_path:
+            hint = "프로젝트를 열어주세요."
+        elif not self.image_paths:
             hint = "이미지 폴더를 열어주세요."
-        elif not detector and not self.reference_count:
+        elif not self.reference_count:
             hint = "결함에 예시 박스를 먼저 그려주세요."
         elif not remaining:
             hint = "미라벨 이미지가 없습니다."
         else:
             hint = f"미라벨 이미지 {remaining:,}장"
         self.generation_hint_lbl.setText(hint)
-        action.setEnabled(remaining > 0 and (detector or self.reference_count > 0))
+        self.cancel_pipeline_action.setEnabled(not self.pipeline_busy and self.prev_step != step.FINISH)
+        self.generate_initial_labels_btn.setEnabled(remaining > 0 and not detector and step.PROMPT_GENERATE in enabled)
+        self.start_auto_labeling_btn.setEnabled(remaining > 0 and detector and step.MODEL_GENERATE in enabled)
+        self.start_review_btn.setEnabled(step.REVIEW in enabled)
         previous = self.checkpoint_cmb.currentData() == "previous"
         self.start_retrain_btn.setText("검출 모델 재학습" if previous else "검출 모델 학습")
-        self.start_retrain_btn.setEnabled(False)
-        self.start_retrain_btn.setToolTip("학습 실행은 pipeline에 연결할 예정입니다.")
+        self.start_retrain_btn.setEnabled(step.TRAIN in enabled)
+        self.start_retrain_btn.setToolTip("검수를 마친 데이터셋으로 학습합니다.")
 
     def setup_training_ui(self) -> None:
         """학습 설정 화면의 기본값과 선택 동작을 준비한다."""
@@ -591,7 +627,12 @@ class MainWindow(MainUI):
         dialog.deleteLater()
 
     def closeEvent(self, event):
+        if self.pipeline_busy:
+            self.log("WARNING", "현재 작업이 완료된 후 종료할 수 있습니다.")
+            event.ignore()
+            return
         if not self.confirm_changes():
             event.ignore()
             return
+        self.step_requested.emit(AutolabelSequence.FINISH)
         super().closeEvent(event)

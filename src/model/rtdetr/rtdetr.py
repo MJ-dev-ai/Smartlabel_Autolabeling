@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import random
 import re
-import warnings
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import asdict, is_dataclass
@@ -23,6 +22,7 @@ from torchvision.transforms import functional as TF
 
 from config.config import RTDETR
 from src.core.dataset_bank import DatasetBank
+from src.core.logger import logger
 from src.model.rtdetr.build_config import RTDETRConfig, _engine
 
 
@@ -78,7 +78,7 @@ class RTDETRv4(nn.Module):
             requested = 'cuda:0' if torch.cuda.is_available() else 'cpu'
         device = torch.device(requested)
         if device.type == 'cuda' and not torch.cuda.is_available():
-            warnings.warn('CUDA를 사용할 수 없어 CPU로 실행합니다.', stacklevel=2)
+            logger.warning('CUDA를 사용할 수 없어 CPU로 실행합니다.')
             device = torch.device('cpu')
         self.prepare_model()
         self.to(device)
@@ -367,7 +367,7 @@ class RTDETRv4(nn.Module):
                 self._pending_validation = stats
                 raise
             history.append(dict(epoch=epoch, train=stats, val=metrics))
-            print(f'Training progress: [{epoch + 1}/{cfg.scheduler.total_epochs} epochs]', flush=True)
+            logger.info('Training progress: [%d/%d epochs]', epoch + 1, cfg.scheduler.total_epochs)
             if progress is not None:
                 progress(epoch + 1, cfg.scheduler.total_epochs)
         return history
@@ -436,7 +436,7 @@ class RTDETRv4(nn.Module):
             if not matched:
                 raise ValueError('현재 모델과 일치하는 가중치가 없습니다.')
             if len(matched) != len(current) or len(matched) != len(state):
-                warnings.warn(f'일치하는 가중치 {len(matched)}/{len(current)}개를 로드합니다.', stacklevel=2)
+                logger.warning('일치하는 가중치 %d/%d개를 로드합니다.', len(matched), len(current))
             state = matched
         self.model.load_state_dict(state, strict=strict)
 
