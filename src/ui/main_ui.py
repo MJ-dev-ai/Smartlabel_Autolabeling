@@ -204,7 +204,28 @@ class MainUI(QWidget):
         self.main_spl = QSplitter(Qt.Horizontal)
         root.addWidget(self.main_spl, 1)
         self._build_controls()
-        self.main_spl.addWidget(self.image_canvas)
+        self.canvas_wgt = QWidget()
+        canvas_layout = QVBoxLayout(self.canvas_wgt)
+        canvas_layout.setContentsMargins(0, 0, 0, 0)
+        canvas_layout.addWidget(self.image_canvas, 1)
+        self.review_wgt = QWidget()
+        review_layout = QVBoxLayout(self.review_wgt)
+        self.review_status_lbl = QLabel()
+        self.review_status_lbl.setAlignment(Qt.AlignCenter)
+        review_layout.addWidget(self.review_status_lbl)
+        review_buttons = QHBoxLayout()
+        review_buttons.addStretch()
+        self.review_approve_btn = QPushButton("승인")
+        self.review_reject_btn = QPushButton("거절")
+        for review_button in (self.review_approve_btn, self.review_reject_btn):
+            review_buttons.addWidget(review_button)
+        review_buttons.addStretch()
+        review_layout.addLayout(review_buttons)
+        self.review_finish_btn = QPushButton("검수 완료")
+        review_layout.addWidget(self.review_finish_btn, alignment=Qt.AlignHCenter)
+        canvas_layout.addWidget(self.review_wgt)
+        self.review_wgt.hide()
+        self.main_spl.addWidget(self.canvas_wgt)
         self.empty_image_lbl = label("이미지 폴더를 열어 시작하세요", "muted")
         self.empty_image_lbl.setAlignment(Qt.AlignCenter)
         self.empty_image_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
@@ -215,7 +236,7 @@ class MainUI(QWidget):
         self.main_spl.setCollapsible(1, False)
         self.main_spl.setStretchFactor(1, 1)
         self.main_spl.setSizes([286, 800, 412])
-        self.image_canvas.installEventFilter(self)
+        self.canvas_wgt.installEventFilter(self)
         self._build_status_bar(root)
         self.image_canvas.zoom_changed.connect(self._show_zoom)
         self.image_canvas.pointer_moved.connect(self._show_pointer)
@@ -236,8 +257,8 @@ class MainUI(QWidget):
             obj.setObjectName(first + "".join(word.capitalize() for word in rest))
 
     def eventFilter(self, watched, event):
-        if watched is self.image_canvas and event.type() in (QEvent.Move, QEvent.Resize):
-            center = self.image_canvas.x() + self.image_canvas.width() // 2
+        if watched is self.canvas_wgt and event.type() in (QEvent.Move, QEvent.Resize):
+            center = self.canvas_wgt.x() + self.canvas_wgt.width() // 2
             gap = (
                 center
                 - self._file_controls.sizeHint().width()
@@ -459,6 +480,10 @@ class MainUI(QWidget):
         self.pending_labels_title_lbl = label("검수 대기", "muted")
         row(results, self.pending_labels_title_lbl, None, self.pending_labels_lbl)
         self.auto_results_frm.setFixedHeight(self.auto_results_frm.sizeHint().height())
+        self.stop_autolabeling_btn = button("중지")
+        self.stop_autolabeling_btn.setEnabled(False)
+        self.stop_autolabeling_btn.setToolTip("현재 이미지 또는 학습 배치 처리가 끝나면 중지합니다.")
+        column.addWidget(self.stop_autolabeling_btn)
 
     def _choose_model_folder(self) -> None:
         folder = QFileDialog.getExistingDirectory(

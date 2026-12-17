@@ -33,6 +33,15 @@ PET_DINO_WEIGHTS = MODELS / "pet_dino.pth"
 PET_DINO_BERT = MODELS / "bert-base-uncased"
 RTDETR_M_WEIGHTS = MODELS / "RTv4-M-hgnet.pth"
 
+# Autolabeling: maximum images processed per review round
+INITIAL_LABEL_RATIO = 0.02
+AUTOLABEL_ROUND_RATIO = 0.03
+TRAIN_TARGET_STEPS = 400
+TRAIN_MAX_EPOCHS = 100
+RETRAIN_LR_RATIO = 0.25
+RANDOM_SEED = 42
+PET_DINO_CONFIDENCE = 0.1
+
 # Output Paths
 OUTPUT = ROOT / "output"
 LOGS = OUTPUT / "logs"

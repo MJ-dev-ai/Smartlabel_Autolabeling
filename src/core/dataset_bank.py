@@ -144,12 +144,12 @@ class DatasetBank:
                     is_normal=is_normal,
                 )
             )
-            if image_labels:
+            if image_labels or is_normal:
                 self.versions[0].train_indices.append(idx)
 
     def restore_split(self, version: int, train: list[str], val: list[str]) -> None:
         """이전 실행의 분할을 파일 경로로 복원하고 현재 라벨을 사용합니다."""
-        if self.current_version or type(version) is not int or version < 1:
+        if self.current_version or type(version) is not int or version < 0:
             raise ValueError("초기 Bank에 복원할 데이터 버전을 확인하세요.")
         by_path = {record.image_path.resolve(): i for i, record in enumerate(self.records)}
         train_indices = {by_path[p] for path in train if (p := Path(path)) in by_path}
@@ -172,8 +172,9 @@ class DatasetBank:
         *,
         validation_ratio: float = 0.2,
         seed: int = 42,
+        advance: bool = True,
     ) -> int:
-        """GUI의 전체 확정 라벨로 records를 갱신하고 새 버전 번호를 반환합니다.
+        """누적 확정 라벨과 분할을 갱신합니다. 검수 승인분을 추가할 때 새 버전을 만듭니다.
 
         경로가 없으면 미라벨, 빈 목록이면 정상 이미지입니다.
         버전에는 학습·검증 인덱스만 남기고 라벨은 최신 값만 보관합니다.
@@ -197,7 +198,7 @@ class DatasetBank:
             if record.labels or record.is_normal:
                 eligible.append(idx)
 
-        # V0는 참조 이미지 목록입니다. V1 이후에는 잠시 제외된 이미지도 소속을 유지합니다.
+        # V0는 사용자가 라벨링한 초기 이미지 목록입니다. V1 이후에는 잠시 제외된 이미지도 소속을 유지합니다.
         assigned = self._train | self._val
         candidates = [i for i in eligible if i not in assigned]
         target = round(len(eligible) * validation_ratio)
@@ -222,7 +223,8 @@ class DatasetBank:
         self._val.update(candidates[:needed])
         self._train.update(candidates[needed:])
 
-        self.current_version += 1
+        if advance:
+            self.current_version += 1
         self.versions[self.current_version] = DatasetVersion(
             train_indices=[i for i in eligible if i in self._train],
             val_indices=[i for i in eligible if i in self._val],

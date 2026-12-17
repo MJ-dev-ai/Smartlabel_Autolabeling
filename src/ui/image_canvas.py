@@ -117,6 +117,7 @@ class ImageCanvas(QGraphicsView):
         self._scene.addItem(self._selected_area)
 
         # Label State
+        self._prediction_items: list[QGraphicsRectItem] = []
         self._label_items: dict[int, tuple[int, QGraphicsRectItem]] = {} # {label_id: (class_id, bbox)}
         self._selected_label_id: int | None = None
         self._current_class_id: int | None = None
@@ -189,6 +190,7 @@ class ImageCanvas(QGraphicsView):
     def clear_image(self) -> None:
         """이미지 전환 시 선택과 편집 상태 및 이전 그래픽을 정리합니다."""
         self._box_menu.close()
+        self.display_predictions([])
         for _, item in self._label_items.values():
             self._scene.removeItem(item)
         self._label_items.clear()
@@ -234,6 +236,29 @@ class ImageCanvas(QGraphicsView):
         self._next_idx = max(self._label_items, default=-1) + 1
 
         self.fit_image()
+
+    def display_predictions(self, predictions) -> None:
+        """미확정 후보를 편집 라벨과 분리된 점선 박스로 표시합니다."""
+        for item in self._prediction_items:
+            self._scene.removeItem(item)
+        self._prediction_items.clear()
+        for prediction in predictions:
+            item = QGraphicsRectItem(QRectF(*prediction.bbox))
+            pen = QPen(label_color[prediction.class_id % len(label_color)])
+            pen.setCosmetic(True)
+            pen.setWidth(2)
+            pen.setStyle(Qt.PenStyle.DashLine)
+            item.setPen(pen)
+            item.setZValue(1)
+            item.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+            name = self._class_names[prediction.class_id]
+            title = QGraphicsSimpleTextItem(f"후보 · {name} {prediction.confidence:.0%}", item)
+            title.setBrush(pen.color())
+            title.setPos(item.rect().topLeft())
+            title.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+            self._scene.addItem(item)
+            self._prediction_items.append(item)
+
 
     def fit_image(self) -> None:
         if self._image_item.pixmap().isNull():
@@ -298,6 +323,8 @@ class ImageCanvas(QGraphicsView):
         """화면 기준 5px 이내의 테두리를 찾고, 우클릭은 내부도 허용합니다."""
         t = 5 / self.transform().m11()
         for label_id, (_, item) in reversed(self._label_items.items()):
+            if not item.isVisible():
+                continue
             rect = item.rect()
             if not rect.adjusted(-t, -t, t, t).contains(pos):
                 continue
@@ -406,6 +433,18 @@ class ImageCanvas(QGraphicsView):
     def set_current_class(self, class_id: int | None) -> None:
         """새 라벨에 사용할 클래스를 지정합니다. None이면 생성을 중지합니다."""
         self._current_class_id = class_id if class_id >= 0 else None
+
+    def set_label_visibility(self, visible: dict[int, bool]) -> None:
+        """현재 이미지의 박스와 클래스명만 숨기거나 표시하며 객체는 유지합니다."""
+        for label_id, show in visible.items():
+            item = self._label_items[label_id][1]
+            if item.isVisible() != show:
+                item.setVisible(show)
+        if self._selected_label_id is not None and not visible.get(self._selected_label_id, True):
+            self._selected_label_id = None
+            self._finish_drag()
+            self._show_selection(None)
+
 
     def _show_selection(self, rect: QRectF | None) -> None:
         """선택 테두리와 화면 크기가 고정된 핸들을 함께 갱신합니다."""

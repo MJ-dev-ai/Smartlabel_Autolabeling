@@ -5,10 +5,12 @@ import logging
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from datetime import datetime
+from dataclasses import dataclass
 from pathlib import Path
+from math import ceil, isclose
 
 import yaml
-from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, Signal, Slot
 from PySide6.QtGui import QAction, QKeySequence, QStandardItem
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QFileDialog, QLabel,
@@ -24,16 +26,23 @@ from src.model.rtdetr.build_config import RTDETRConfig
 from src.ui.main_ui import MainUI
 
 
+@dataclass(frozen=True)
+class ReviewLabel:
+    """검수 중 편집하는 라벨과 생성 모델의 원래 confidence입니다."""
+
+    label: Label
+    confidence: float | None
+
+
 class MainWindow(MainUI):
     step_requested = Signal(AutolabelSequence)
-    review_finished = Signal()
+    review_submitted = Signal(object)
 
-    def __init__(self, parent: QWidget | None = None, *, sample: bool = False) -> None:
+    def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
 
-        self.sample = sample
-        self.sample_labels_dir = None
         self.dataset_version = 0
+        self.bank_image_count = 0
         self.image_paths: list[Path] = []
         self.label_paths: dict[Path, Path] = {}
         self.labels: dict[Path, list[Label]] = {}
@@ -46,6 +55,14 @@ class MainWindow(MainUI):
         self.totals = Counter()
         self.reference_count = 0
         self.predictions: list[Prediction] = []
+        self.reviewing = False
+        self.review_labels: dict[Path, list[ReviewLabel]] = {}
+        self.review_candidates: dict[Path, dict[int, Prediction]] = {}
+        self.review_thresholds: dict[Path, float] = {}
+        self.review_status: dict[Path, str] = {}
+        self.review_rows: list[int] = []
+        self.review_undo = {}
+        self.review_redo = {}
         self.trained_model_path: Path | None = None
         self.trained_model_info = {}
         self.project_path: Path | None = None
@@ -56,19 +73,14 @@ class MainWindow(MainUI):
         self.set_input_controls_enabled(True)
         self.setup_training_ui()
         self.filter_files()
-        self.start_review_btn.setText("검수 시작 · 전체 승인")
-        self.start_review_btn.setToolTip("이번 회차 후보를 모두 승인합니다. 검출이 없는 이미지는 정상으로 확정합니다.")
-        if sample:
-            self.setWindowTitle("버전 관리 샘플 · 로컬 경량 검출기")
-            self.image_canvas.labelable = False
-            self.model_path_le.setText(str(config.OUTPUT / "metal_versions"))
-            self.on_open_project_btn(_project_yml=config.PROJECTS / "metal_versions.yml")
-        else:
-            self.on_open_project_btn(_project_yml=config.DEFAULT_PROJECT)
+        self.start_review_btn.setText("검수 시작")
+        self.start_review_btn.setToolTip("후보가 있는 이미지를 편집하고 이미지별로 승인 또는 거절합니다.")
+        self.on_open_project_btn(_project_yml=config.DEFAULT_PROJECT)
 
     def connect_ui(self) -> None:
         """UI의 Signal 및 ImageCanvas의 Signal을 연결합니다."""
         self.class_cmb.currentIndexChanged.connect(self.image_canvas.set_current_class)
+        self.confidence_slider.valueChanged.connect(lambda: self.review("confidence"))
         self.open_project_btn.clicked.connect(self.on_open_project_btn)
         self.open_image_folder_btn.clicked.connect(self.on_open_image_folder_btn)
         self.open_label_folder_btn.clicked.connect(self.on_open_label_folder_btn)
@@ -83,6 +95,9 @@ class MainWindow(MainUI):
         self.generate_initial_labels_btn.clicked.connect(lambda: self.step_requested.emit(AutolabelSequence.PROMPT_GENERATE))
         self.start_auto_labeling_btn.clicked.connect(lambda: self.step_requested.emit(AutolabelSequence.MODEL_GENERATE))
         self.start_review_btn.clicked.connect(lambda: self.step_requested.emit(AutolabelSequence.REVIEW))
+        self.review_approve_btn.clicked.connect(lambda: self.review("approve"))
+        self.review_reject_btn.clicked.connect(lambda: self.review("reject"))
+        self.review_finish_btn.clicked.connect(lambda: self.review("finish"))
         self.start_retrain_btn.clicked.connect(lambda: self.step_requested.emit(AutolabelSequence.TRAIN))
         self.cancel_pipeline_action = QAction("파이프라인 취소", self)
         self.cancel_pipeline_action.triggered.connect(lambda: self.step_requested.emit(AutolabelSequence.FINISH))
@@ -137,6 +152,20 @@ class MainWindow(MainUI):
         if self.current_image_index < 0:
             return
         img = self.image_paths[self.current_image_index]
+        if self.reviewing:
+            if not self.review_wgt.isEnabled():
+                return
+            if [record.label for record in self.review_labels[img]] != labels:
+                history = self.review_undo.setdefault(img, [])
+                history.append(self.review_labels[img])
+                del history[:-100]
+                self.review_redo.pop(img, None)
+                confidence = {record.label[0]: record.confidence for record in self.review_labels[img]}
+                self.review_labels[img] = [ReviewLabel(label, confidence.get(label[0])) for label in labels]
+                self.review_status.pop(img, None)
+                self.review("confidence")
+                self.update_navigation()
+            return
         if self.labels.get(img) == labels:
             return
         history = self.undo_history.setdefault(img, [])
@@ -176,6 +205,20 @@ class MainWindow(MainUI):
         if self.current_image_index < 0:
             return
         img = self.image_paths[self.current_image_index]
+        if self.reviewing:
+            if not self.review_wgt.isEnabled():
+                return
+            source, target = ((self.review_undo, self.review_redo) if source is self.undo_history
+                              else (self.review_redo, self.review_undo))
+            if source.get(img):
+                labels = source[img][-1]
+                self.image_canvas.display_image(img, [record.label for record in labels])
+                target.setdefault(img, []).append(self.review_labels[img])
+                self.review_labels[img] = source[img].pop()
+                self.review_status.pop(img, None)
+                self.review("confidence")
+                self.update_navigation()
+            return
         if not source.get(img):
             return
         labels = source[img][-1]
@@ -207,7 +250,9 @@ class MainWindow(MainUI):
         self.update_navigation()
 
     def mark_normal(self):
-        if self.sample or self.current_image_index < 0:
+        if self.reviewing:
+            return
+        if self.current_image_index < 0:
             return
         img = self.image_paths[self.current_image_index]
         if self.labels.get(img):
@@ -259,16 +304,31 @@ class MainWindow(MainUI):
         if not 0 <= idx < len(self.image_paths):
             return
         img = self.image_paths[idx]
+        if self.reviewing and img not in self.review_labels:
+            return
         try:
-            self.image_canvas.display_image(img, self.labels.get(img, []))
+            self.image_canvas.display_image(
+                img, [record.label for record in self.review_labels[img]] if self.reviewing else self.labels.get(img, []),
+            )
+            if not self.reviewing and img not in self.labels:
+                self.image_canvas.display_predictions([p for p in self.predictions if p.image_idx == idx])
         except (OSError, RuntimeError, ValueError) as exc:
             self.log("ERROR", str(exc))
             self.update_navigation()
             return
         self.current_image_index = idx
+        if self.reviewing:
+            self.review("confidence")
         self.update_navigation()
 
     def move_image(self, step: int):
+        if self.reviewing:
+            if not self.review_wgt.isEnabled():
+                return
+            pos = self.review_rows.index(self.current_image_index) + step
+            if 0 <= pos < len(self.review_rows):
+                self.show_image(self.review_rows[pos])
+            return
         idx = self.current_image_index
         if step > 0:
             pos = bisect_right(self.visible_rows, idx)
@@ -279,6 +339,23 @@ class MainWindow(MainUI):
 
     def update_navigation(self):
         idx = self.current_image_index
+        if self.reviewing:
+            pos = self.review_rows.index(idx)
+            counts = Counter(self.review_status.values())
+            status = self.review_status.get(self.image_paths[idx], "미검수")
+            self.review_status_lbl.setText(
+                f"검수 {pos + 1} / {len(self.review_rows)} · {status}  |  "
+                f"승인 {counts['승인']} · 거절 {counts['거절']} · "
+                f"미검수 {len(self.review_rows) - len(self.review_status)}"
+            )
+            self.image_position_lbl.setText(f"{pos + 1} / {len(self.review_rows)}")
+            self.prev_image_btn.setEnabled(pos > 0)
+            self.next_image_btn.setEnabled(pos < len(self.review_rows) - 1)
+            path = self.image_paths[idx]
+            threshold = self.review_thresholds.get(path, 0.)
+            has_visible = any(r.confidence is None or r.confidence >= threshold for r in self.review_labels[path])
+            self.review_approve_btn.setText("승인" if has_visible else "정상으로 승인")
+            return
         count = len(self.image_paths)
         self.image_position_lbl.setText(f"{idx + 1} / {count}")
         self.prev_image_btn.setEnabled(bool(self.visible_rows) and idx > self.visible_rows[0])
@@ -482,7 +559,6 @@ class MainWindow(MainUI):
 
     def set_input_controls_enabled(self, enabled: bool) -> None:
         self.filter_frm.setEnabled(enabled)
-        enabled = enabled and not self.sample
         for widget in (self.auto_settings_frm, self.open_project_btn,
                        self.open_image_folder_btn, self.explorer_image_folder_btn):
             widget.setEnabled(enabled)
@@ -490,6 +566,7 @@ class MainWindow(MainUI):
         self.open_label_folder_btn.setEnabled(enabled and bool(self.image_paths))
         self.explorer_label_folder_btn.setEnabled(enabled and bool(self.image_paths))
 
+    @Slot(int, int)
     def update_progress(self, current: int, total: int) -> None:
         percent = current * 100 // total if total else 0
         self.auto_pgb.setValue(percent)
@@ -501,46 +578,174 @@ class MainWindow(MainUI):
             self.processed_images_title_lbl.setText("처리 이미지")
             self.processed_images_lbl.setText(f"{current} / {total}장")
 
-    def set_predictions(self, predictions: list[Prediction]) -> None:
-        self.predictions = predictions
-        count = f"{len(predictions):,}개"
+    def set_predictions(self, predictions: list[Prediction], image_idx: int = -1) -> None:
+        """이미지별 후보를 누적하고 확정 라벨을 변경하지 않은 채 캔버스에 표시합니다."""
+        if image_idx < 0:
+            self.predictions.clear()
+            self.image_canvas.display_predictions([])
+        else:
+            self.predictions = [p for p in self.predictions if p.image_idx != image_idx]
+            self.predictions.extend(predictions)
+            if image_idx == self.current_image_index:
+                self.image_canvas.display_predictions(predictions)
+        count = f"{len(self.predictions):,}개"
         self.generated_labels_lbl.setText(count)
         self.pending_labels_lbl.setText(count)
         self.review_hint_lbl.setText(f"검수 대기 {count}")
-        if self.work_state_lbl.text() == "AUTO_LABELING":
-            self.log("INFO", f"라벨 후보 {count} 생성 완료")
 
+    def review(self, action: str) -> None:
+        """현재 이미지의 후보 상태를 원본과 비교하고 승인 라벨만 App에 전달합니다.
+
+        이동은 좌측 상단 좌표, 크기는 너비·높이로 비교하며 숨긴 후보는 pending입니다.
+        """
+        if action == "start":
+            if self.reviewing:
+                return
+            self.review_labels = {}
+            self.review_candidates = {}
+            for prediction in self.predictions:
+                path = self.image_paths[prediction.image_idx]
+                boxes = self.review_labels.setdefault(path, [])
+                prediction.state = "pending"
+                self.review_candidates.setdefault(path, {})[len(boxes)] = prediction
+                boxes.append(ReviewLabel(
+                    (len(boxes), prediction.class_id, prediction.bbox), prediction.confidence,
+                ))
+            self.review_rows = [i for i, path in enumerate(self.image_paths) if path in self.review_labels]
+            if not self.review_rows:
+                self.log("INFO", "검수할 후보가 없습니다.")
+                return
+            self.review_status.clear()
+            self.review_thresholds.clear()
+            self.review_undo.clear()
+            self.review_redo.clear()
+            self.reviewing = True
+            self.work_state_lbl.setText("REVIEW")
+            self.auto_labeling_frm.setEnabled(False)
+            self.auto_settings_frm.setEnabled(False)
+            self.filter_frm.setEnabled(True)
+            self.iou_slider.setEnabled(False)
+            self.explorer_frm.setEnabled(False)
+            for i in range(self._file_controls.count()):
+                self._file_controls.itemAt(i).widget().setEnabled(False)
+            self.open_settings_btn.setEnabled(False)
+            self.cancel_pipeline_action.setEnabled(False)
+            self.review_wgt.show()
+            self.show_image(self.review_rows[0])
+            return
+        if not self.reviewing or not self.review_wgt.isEnabled():
+            return
+        if action == "confidence":
+            path = self.image_paths[self.current_image_index]
+            threshold = self.confidence_slider.value() / 100
+            previous = self.review_thresholds.get(path, threshold)
+            visible = {r.label[0]: r.confidence is None or r.confidence >= threshold
+                       for r in self.review_labels[path]}
+            if any((r.confidence is None or r.confidence >= previous) != visible[r.label[0]]
+                   for r in self.review_labels[path]):
+                self.review_status.pop(path, None)
+            self.review_thresholds[path] = threshold
+            self.image_canvas.set_label_visibility(visible)
+            # 원본 후보는 삭제해도 보관하며, 현재 편집 결과로 상태를 다시 판정합니다.
+            candidates = self.review_candidates[path]
+            current = {record.label[0]: record.label for record in self.review_labels[path]}
+            for record in self.review_labels[path]:
+                label_id, class_id, bbox = record.label
+                if label_id not in candidates:
+                    candidates[label_id] = Prediction(self.current_image_index, class_id, bbox, None)
+            status = self.review_status.get(path)
+            for label_id, candidate in candidates.items():
+                label = current.get(label_id)
+                candidate.state = "pending"
+                if candidate.confidence is None:
+                    if label is not None:
+                        candidate.class_id, candidate.bbox = label[1:]
+                        candidate.state = "rejected" if status == "거절" else "added"
+                    continue
+                if label is None:
+                    candidate.state = "rejected"
+                elif candidate.confidence < threshold:
+                    continue
+                elif status == "거절":
+                    candidate.state = "rejected"
+                else:
+                    changed = [not isclose(a, b, rel_tol=0, abs_tol=1e-4)
+                               for a, b in zip(candidate.bbox, label[2])]
+                    states = []
+                    if any(changed[:2]):
+                        states.append("moved")
+                    if any(changed[2:]):
+                        states.append("resized")
+                    if candidate.class_id != label[1]:
+                        states.append("class_changed")
+                    candidate.state = "_".join(states) or ("approved" if status == "승인" else "pending")
+            # 이미지 재표시/실행 취소 후에도 삭제된 후보의 ID를 새 박스에 재사용하지 않습니다.
+            self.image_canvas._next_idx = max(self.image_canvas._next_idx, max(candidates, default=-1) + 1)
+            self.update_navigation()
+            return
+        if action == "finish":
+            approved = {path: [record.label for record in self.review_labels[path]
+                               if record.confidence is None or record.confidence >= self.review_thresholds[path]]
+                        for path, status in self.review_status.items() if status == "승인"}
+            self.review_submitted.emit(approved)
+            return
+        pos = self.review_rows.index(self.current_image_index)
+        if action in ("approve", "reject"):
+            path = self.image_paths[self.current_image_index]
+            self.review_status[path] = "승인" if action == "approve" else "거절"
+            self.review("confidence")
+            remaining = self.review_rows[pos + 1:] + self.review_rows[:pos]
+            idx = next((i for i in remaining if self.image_paths[i] not in self.review_status),
+                       self.current_image_index)
+            self.show_image(idx)
+
+    @Slot(object, int)
     def apply_review(self, approved: dict[Path, list[Label]], version: int) -> None:
+        """Bank 반영 성공 후 승인 라벨만 확정하고 일반 화면으로 복귀합니다."""
+        self.reviewing = False
+        self.review_wgt.hide()
+        self.review_labels.clear()
+        self.review_thresholds.clear()
+        self.review_status.clear()
+        self.review_rows.clear()
+        self.review_undo.clear()
+        self.review_redo.clear()
+        self.controls_wgt.setEnabled(True)
+        self.auto_labeling_frm.setEnabled(True)
+        self.iou_slider.setEnabled(True)
+        self.explorer_frm.setEnabled(True)
+        for i in range(self._file_controls.count()):
+            self._file_controls.itemAt(i).widget().setEnabled(True)
+        self.open_settings_btn.setEnabled(True)
         self.dataset_version = version
         self.labels.update(approved)
-        if not self.sample:
-            self.modified_images.update(approved)
+        self.bank_image_count = len(self.labels)
+        self.modified_images.update(approved)
         self.reference_count = sum(map(len, self.labels.values()))
         self.predictions.clear()
+        self.image_canvas.display_predictions([])
         self.pending_labels_lbl.setText("0개")
         self.update_file_explorer()
-        if approved:
-            self.show_image(self.image_paths.index(next(iter(approved))))
+        self.show_image(self.current_image_index)
         self.log("INFO", f"V{version} 검수 완료 · 신규 {len(approved)}장 · 누적 {len(self.labels)}장")
 
+    @Slot(object)
     def show_training_result(self, info: dict) -> None:
-        previous = info["previous_score"]
-        comparison = f" · 이전 모델 {previous:.4f}" if previous is not None else ""
-        self.log("INFO", f"V{info['dataset_version']} mAP {info['score']:.4f}{comparison} · "
+        self.log("INFO", f"V{info['dataset_version']} mAP {info['score']:.4f} · "
                          f"선택 {Path(info['weights']).name} ({info['best_score']:.4f})")
 
     def find_trained_model(self) -> None:
         """저장 폴더에서 현재 프로젝트와 클래스가 일치하는 최근 완료 모델을 찾는다."""
         self.trained_model_path = None
         self.trained_model_info = {}
-        self.sample_labels_dir = None
         folder = self.model_path_le.text().strip()
         if self.project_path and folder:
-            for record in sorted(Path(folder).glob("run_*/detector.json"), reverse=True):
+            records = [*Path(folder).glob("run_*/detector.json"),
+                       *Path(folder).glob("run_*/run_*/detector.json")]
+            for record in sorted(records, reverse=True):
                 try:
                     info = json.loads(record.read_text(encoding="utf-8"))
-                    if (info.get("sample", False) != self.sample
-                            or info["project"] != str(self.project_path)
+                    if (info["project"] != str(self.project_path)
                             or info["classes"] != self.class_names
                             or info["size"] not in ("S", "M", "L")):
                         continue
@@ -562,8 +767,6 @@ class MainWindow(MainUI):
                         if path.is_file() and path.stat().st_size:
                             self.trained_model_path = path
                             self.trained_model_info = info
-                            if self.sample:
-                                self.sample_labels_dir = record.parent / "labels"
                             self.trained_size = info["size"]
                             break
                 except (OSError, ValueError, KeyError, TypeError):
@@ -571,14 +774,15 @@ class MainWindow(MainUI):
                 if self.trained_model_path:
                     break
         self.dataset_version = self.trained_model_info.get("dataset_version", 0)
-        if self.sample_labels_dir and self.image_paths:
-            self.label_path_le.setText(str(self.sample_labels_dir))
-            self.label_paths = {img: self.sample_labels_dir / img.with_suffix(".txt").name for img in self.labels}
-            self.saved_labels = self.labels.copy()
+        self.bank_image_count = len(self.labels)
         self.update_labeling_panel()
 
     def update_labeling_panel(self) -> None:
         """전체 데이터 기준으로 참조 박스 수와 학습 상태를 표시한다."""
+        if self.reviewing:
+            return
+        if self.dataset_version == 0:
+            self.bank_image_count = len(self.labels)
         ready = self.project_path is not None and bool(self.image_paths) and self.reference_count > 0
         step = AutolabelSequence
         enabled = self.available_steps
@@ -588,9 +792,6 @@ class MainWindow(MainUI):
             self.step_requested.emit(step.IDLE)
         detector = self.trained_model_path is not None
         self.generation_model_lbl.setText(f"RT-DETRv4-{self.trained_size}" if detector else "PET-DINO")
-        if self.sample:
-            best = self.trained_model_info.get("best_version")
-            self.generation_model_lbl.setText(f"샘플 · Best V{best}" if detector else "샘플 · 초기 검출")
         self.generation_model_lbl.setToolTip(
             str(self.trained_model_path) if detector else "직접 그린 박스를 예시로 사용합니다."
         )
@@ -598,7 +799,7 @@ class MainWindow(MainUI):
         self._generation.setCurrentWidget(action)
         self.generate_initial_labels_btn.setText("초기 라벨 후보 생성")
         self.review_hint_lbl.setText(f"검수 대기 {self.pending_labels_lbl.text()}")
-        self.training_hint_lbl.setText(f"V{self.dataset_version} · 확정 {len(self.labels):,}장 · 라벨 {self.reference_count:,}개")
+        self.training_hint_lbl.setText(f"V{self.dataset_version} · 누적 {self.bank_image_count:,}장 · 확정 {len(self.labels):,}장")
         remaining = len(self.image_paths) - len(self.labels)
         if not self.project_path:
             hint = "프로젝트를 열어주세요."
@@ -610,9 +811,12 @@ class MainWindow(MainUI):
             hint = "미라벨 이미지가 없습니다."
         else:
             hint = f"미라벨 이미지 {remaining:,}장"
-            if self.sample:
-                from app.sample_data import ROUND_SIZE
-                hint += f" · 무작위 {min(remaining, ROUND_SIZE)}장"
+            total = len(self.image_paths)
+            limit = (ceil(total * config.AUTOLABEL_ROUND_RATIO) if detector else
+                     max(0, ceil(total * config.INITIAL_LABEL_RATIO) - self.bank_image_count))
+            hint += f" · 이번 회차 최대 {min(remaining, limit)}장"
+            if not detector:
+                hint += f" · 초기 확정 목표 {ceil(total * config.INITIAL_LABEL_RATIO)}장"
         self.generation_hint_lbl.setText(hint)
         self.cancel_pipeline_action.setEnabled(step.FINISH in enabled)
         self.generate_initial_labels_btn.setEnabled(remaining > 0 and not detector and step.PROMPT_GENERATE in enabled)
@@ -620,14 +824,13 @@ class MainWindow(MainUI):
         self.start_review_btn.setEnabled(step.REVIEW in enabled)
         previous = self.checkpoint_cmb.currentData() == "previous"
         self.start_retrain_btn.setText("검출 모델 재학습" if previous else "검출 모델 학습")
-        if self.sample:
-            self.start_retrain_btn.setText(f"V{self.dataset_version} 샘플 학습")
         self.start_retrain_btn.setEnabled(step.TRAIN in enabled)
         self.start_retrain_btn.setToolTip("검수를 마친 데이터셋으로 학습합니다.")
 
     def setup_training_ui(self) -> None:
         """학습 설정 화면의 기본값과 선택 동작을 준비한다."""
         self.confidence_slider.setValue(50)
+        self.confidence_slider.setToolTip("RT-DETR 후보의 최소 신뢰도입니다. PET-DINO 초기 후보는 별도의 10% 기준을 사용합니다.")
         self.iou_slider.setValue(45)
         self.model_path_le.setText(str(config.WEIGHTS))
         self.training_mode_cmb.currentIndexChanged.connect(self.select_training_mode)
@@ -691,7 +894,7 @@ class MainWindow(MainUI):
         self.model_cmb.setEnabled(size is None)
         cfg = self.training_modes[mode]
         self.training_mode_cmb.setToolTip(
-            f"{cfg.scheduler.total_epochs} epochs · 최대 배치 크기 {cfg.train.loader.batch_size}"
+            f"목표 {config.TRAIN_TARGET_STEPS}회 업데이트 · 최대 {config.TRAIN_MAX_EPOCHS} epochs · 배치 {cfg.train.loader.batch_size}"
         )
 
     def show_settings(self):
@@ -712,7 +915,12 @@ class MainWindow(MainUI):
         dialog.exec()
         dialog.deleteLater()
 
+
     def closeEvent(self, event):
+        if self.reviewing:
+            self.log("WARNING", "검수 완료 후 종료하세요. 승인한 이미지만 반영됩니다.")
+            event.ignore()
+            return
         if not self.confirm_changes():
             event.ignore()
             return
