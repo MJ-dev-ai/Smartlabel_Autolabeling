@@ -11,10 +11,9 @@ from math import ceil, isclose
 
 import yaml
 from PySide6.QtCore import QSignalBlocker, Qt, Signal, Slot
-from PySide6.QtGui import QAction, QKeySequence, QStandardItem
+from PySide6.QtGui import QAction, QKeyEvent, QKeySequence, QStandardItem
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QFileDialog, QLabel,
-    QMessageBox, QProgressDialog, QVBoxLayout, QWidget,
+    QFileDialog, QMessageBox, QProgressDialog, QWidget,
 )
 
 from config import config
@@ -91,7 +90,6 @@ class MainWindow(MainUI):
         self.image_canvas.label_updated.connect(self.update_label)
         self.image_canvas.label_class_changed.connect(self.update_label)
         self.save_labels_btn.clicked.connect(self.save_changes)
-        self.open_settings_btn.clicked.connect(self.show_settings)
         self.generate_initial_labels_btn.clicked.connect(lambda: self.step_requested.emit(AutolabelSequence.PROMPT_GENERATE))
         self.start_auto_labeling_btn.clicked.connect(lambda: self.step_requested.emit(AutolabelSequence.MODEL_GENERATE))
         self.start_review_btn.clicked.connect(lambda: self.step_requested.emit(AutolabelSequence.REVIEW))
@@ -265,15 +263,18 @@ class MainWindow(MainUI):
         if not self.modified_images:
             return True
         saved = 0
-        stems = Counter(img.stem.casefold() for img in self.image_paths)
+        image_root = Path(self.image_path_le.text())
+        stems = Counter(str(img.relative_to(image_root).with_suffix('')).casefold()
+                        for img in self.image_paths)
         errors = []
         for row, img in enumerate(self.image_paths):
             if img not in self.modified_images:
                 continue
-            path = Path(self.label_path_le.text()) / img.with_suffix(".txt").name
+            relative = img.relative_to(image_root)
+            path = Path(self.label_path_le.text()) / relative.with_suffix(".txt")
             try:
-                if stems[img.stem.casefold()] > 1:
-                    raise ValueError("같은 이름의 이미지가 여러 장이라 TXT를 구분할 수 없습니다.")
+                if stems[str(relative.with_suffix('')).casefold()] > 1:
+                    raise ValueError("같은 폴더에 확장자만 다른 동명 이미지가 있어 TXT를 구분할 수 없습니다.")
                 save_labels(img, path, self.labels[img])
             except (OSError, ValueError) as exc:
                 errors.append(f"{img.name} · {exc}")
@@ -320,6 +321,21 @@ class MainWindow(MainUI):
         if self.reviewing:
             self.review("confidence")
         self.update_navigation()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        """위/아래 방향키를 기존 이미지 이동 동작에 연결합니다."""
+        if event.modifiers() == Qt.KeyboardModifier.NoModifier:
+            if event.key() == Qt.Key.Key_Up:
+                if self.prev_image_btn.isEnabled():
+                    self.move_image(-1)
+                event.accept()
+                return
+            if event.key() == Qt.Key.Key_Down:
+                if self.next_image_btn.isEnabled():
+                    self.move_image(1)
+                event.accept()
+                return
+        super().keyPressEvent(event)
 
     def move_image(self, step: int):
         if self.reviewing:
@@ -375,7 +391,9 @@ class MainWindow(MainUI):
         labels = self.labels.get(img, [])
         counts = Counter(cls for _, cls, _ in labels)
         name = self.files_model.item(row, 0)
-        name.setText(("* " if img in self.modified_images else "") + img.name)
+        root = self.image_path_le.text()
+        display_path = str(img.relative_to(Path(root))) if root else img.name
+        name.setText(("* " if img in self.modified_images else "") + display_path)
         state = f"라벨 {len(labels)}개" if labels else ("정상" if img in self.labels else "미라벨")
         name.setToolTip(f"{img}\n{state}")
         self.files_model.item(row, 1).setText(str(len(labels)))
@@ -896,25 +914,6 @@ class MainWindow(MainUI):
         self.training_mode_cmb.setToolTip(
             f"목표 {config.TRAIN_TARGET_STEPS}회 업데이트 · 최대 {config.TRAIN_MAX_EPOCHS} epochs · 배치 {cfg.train.loader.batch_size}"
         )
-
-    def show_settings(self):
-        dialog = QDialog(self)
-        dialog.setWindowTitle("라벨링 설정")
-        layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel(
-            "Ctrl+S   변경한 라벨 저장\n"
-            "Ctrl+Z / Ctrl+Y   현재 이미지 실행 취소 / 다시 실행\n"
-            "Ctrl+Enter   박스 없는 이미지를 정상으로 표시\n"
-            "Page Up / Page Down   이전 / 다음 이미지\n"
-            "Ctrl+F   파일명 검색      F5   재검색\n"
-            "Ctrl+0   화면 맞춤      F11   전체 화면"
-        ))
-        buttons = QDialogButtonBox(QDialogButtonBox.Close)
-        buttons.rejected.connect(dialog.reject)
-        layout.addWidget(buttons)
-        dialog.exec()
-        dialog.deleteLater()
-
 
     def closeEvent(self, event):
         if self.reviewing:

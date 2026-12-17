@@ -55,6 +55,7 @@ def save_labels(image_path: Path, label_path: Path, labels: list[Label]) -> None
 
     # 마지막 박스까지 삭제한 이미지는 빈 TXT로 저장합니다.
     data = "".join(lines).encode("utf-8")
+    label_path.parent.mkdir(parents=True, exist_ok=True)
     file = QSaveFile(str(label_path))
     if not file.open(QIODevice.WriteOnly):
         raise OSError(file.errorString())

@@ -4,7 +4,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
-from config.config import IMAGE_EXTENSIONS
+from config.config import IMAGE_EXTENSIONS, IMAGE_SCAN_DEPTH
 from src.core.label_io import load_labels
 
 
@@ -22,18 +22,21 @@ class FolderWorker(QThread):
 
     def run(self):
         try:
+            if not self.image_dir.is_dir():
+                raise ValueError(f"이미지 폴더를 찾을 수 없습니다. {self.image_dir}")
             if not self.label_dir.is_dir():
                 raise ValueError(f"라벨 폴더를 찾을 수 없습니다. {self.label_dir}")
             if self.images is None:
                 self.images = sorted(
-                    path for path in self.image_dir.iterdir()
+                    path for depth in range(IMAGE_SCAN_DEPTH + 1)
+                    for path in self.image_dir.glob('*/' * depth + '*')
                     if path.suffix.lower() in IMAGE_EXTENSIONS and path.is_file()
                 )
             previous = -1
             for i, img in enumerate(self.images, 1):
                 if self.isInterruptionRequested():
                     return
-                path = self.label_dir / img.with_suffix(".txt").name
+                path = self.label_dir / img.relative_to(self.image_dir).with_suffix(".txt")
                 if path.is_file():
                     self.paths[img] = path
                     self.labels[img] = load_labels(img, path)

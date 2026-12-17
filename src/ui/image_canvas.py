@@ -138,7 +138,9 @@ class ImageCanvas(QGraphicsView):
         # Resize State
         self._resize_handle: ResizeHandle | None = None
         self._resize_origin: QRectF | None = None
-        self._handle_size = 8 # 화면 좌표 기준 px
+        self._handle_size = 10 # 화면 좌표 기준 px
+        self._hit_margin = 10 # 화면 좌표 기준 선택 허용 거리
+        self._view_margin = 32 # 화면 좌표 기준 이미지 바깥 편집 여백
         self._min_box_size = 2 # 원본 이미지 좌표 기준 px
         self._handles = {}
         size = self._handle_size
@@ -159,7 +161,7 @@ class ImageCanvas(QGraphicsView):
         # View Configuration
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setDragMode(QGraphicsView.DragMode.NoDrag)
-        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -259,13 +261,25 @@ class ImageCanvas(QGraphicsView):
             self._scene.addItem(item)
             self._prediction_items.append(item)
 
-
     def fit_image(self) -> None:
+        """이미지 둘레에 화면 기준 32px의 편집 여백을 두고 맞춥니다."""
         if self._image_item.pixmap().isNull():
             return
+        bounds = self._image_item.boundingRect()
+        scale = min(
+            max(1, self.viewport().width() - 2 * self._view_margin) / bounds.width(),
+            max(1, self.viewport().height() - 2 * self._view_margin) / bounds.height(),
+        )
         self.resetTransform()
-        self.fitInView(self._image_item, Qt.AspectRatioMode.KeepAspectRatio)
+        self.scale(scale, scale)
+        self._update_scene_margin()
+        self.centerOn(bounds.center())
         self.zoom_changed.emit(self.transform().m11())
+
+    def _update_scene_margin(self) -> None:
+        """확대 후에도 가장자리를 화면 안쪽으로 이동할 여유를 유지합니다."""
+        margin = self._view_margin / self.transform().m11()
+        self._scene.setSceneRect(self._image_item.boundingRect().adjusted(-margin, -margin, margin, margin))
 
     def focus_label(self, label_id: int) -> None:
         """검수할 박스를 선택하고 주변 영역까지 확대합니다."""
@@ -276,14 +290,32 @@ class ImageCanvas(QGraphicsView):
         margin = max(rect.width(), rect.height(), 32)
         self.fitInView(rect.adjusted(-margin, -margin, margin, margin),
                        Qt.AspectRatioMode.KeepAspectRatio)
+        self._update_scene_margin()
         self.zoom_changed.emit(self.transform().m11())
 
-    def zoom_by(self, factor: float) -> None:
+    def zoom_by(self, factor: float, anchor: QPointF | None = None) -> None:
+        """지정한 화면 좌표 아래의 이미지 지점을 유지합니다. 기본은 화면 중심입니다."""
         if self._image_item.pixmap().isNull():
             return
+        viewport = self.viewport().rect()
+        point = anchor if anchor is not None else QPointF(viewport.center())
+        scene_point = self.viewportTransform().inverted()[0].map(point)
         current = self.transform().m11()
         target = max(self._min_scale, min(self._max_scale, current * factor))
+        if target == current:
+            return
         self.scale(target / current, target / current)
+        self._update_scene_margin()
+        visible = QRectF(
+            scene_point.x() - point.x() / target, scene_point.y() - point.y() / target,
+            viewport.width() / target, viewport.height() / target,
+        )
+        # 이미지가 화면보다 작거나 구석에 있어도 스크롤 범위가 앵커 보정을 막지 않게 합니다.
+        rounding = 2 / target
+        self._scene.setSceneRect(self.sceneRect().united(
+            visible.adjusted(-rounding, -rounding, rounding, rounding),
+        ))
+        self.centerOn(visible.center())
         self.zoom_changed.emit(self.transform().m11())
 
     def _display_label(self, class_id: int, bbox: QRectF) -> QGraphicsRectItem:
@@ -317,11 +349,13 @@ class ImageCanvas(QGraphicsView):
         text_rect = text_item.boundingRect()
         text_bg.setRect(0, 0, text_rect.width() + padding * 2, text_rect.height() + padding + 2)
         text_item.setPos(padding, padding)
-        text_bg.setPos(bbox.left(), max(0.0, bbox.top() - text_bg.rect().height()))
+        title_y = bbox.top() - text_bg.rect().height()
+        text_bg.setPos(bbox.left(), title_y if title_y >= 0 else bbox.bottom() + 2)
 
     def _label_at(self, pos: QPointF, *, include_inside: bool = False) -> int | None:
-        """화면 기준 5px 이내의 테두리를 찾고, 우클릭은 내부도 허용합니다."""
-        t = 5 / self.transform().m11()
+        """화면 기준 10px 이내의 가장 가까운 테두리, 우클릭은 내부도 선택합니다."""
+        t = self._hit_margin / self.transform().m11()
+        selected, nearest = None, float('inf')
         for label_id, (_, item) in reversed(self._label_items.items()):
             if not item.isVisible():
                 continue
@@ -330,8 +364,17 @@ class ImageCanvas(QGraphicsView):
                 continue
             inner = rect.adjusted(t, t, -t, -t)
             if include_inside or inner.isEmpty() or not inner.contains(pos):
-                return label_id
-        return None
+                dx = max(rect.left() - pos.x(), 0, pos.x() - rect.right())
+                dy = max(rect.top() - pos.y(), 0, pos.y() - rect.bottom())
+                distance = (dx * dx + dy * dy) ** .5
+                if rect.contains(pos):
+                    distance = 0 if include_inside else min(
+                        pos.x() - rect.left(), rect.right() - pos.x(),
+                        pos.y() - rect.top(), rect.bottom() - pos.y(),
+                    )
+                if distance <= t and distance < nearest:
+                    selected, nearest = label_id, distance
+        return selected
 
     def contextMenuEvent(self, event: QContextMenuEvent) -> None:
         """우클릭한 박스 또는 키보드로 메뉴를 요청한 현재 선택 박스를 편집합니다."""
@@ -393,10 +436,18 @@ class ImageCanvas(QGraphicsView):
         factor = self._zoom_factor if delta > 0 else 1 / self._zoom_factor
 
         # 마우스 위치 중심으로 zoom
-        self.zoom_by(factor)
+        self.zoom_by(factor, event.position())
         event.accept()
 
     def keyPressEvent(self, event):
+        if (event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down)
+                and event.modifiers() == Qt.KeyboardModifier.NoModifier):
+            # 캔버스 스크롤 대신 MainWindow의 이미지 이동으로 전달합니다.
+            if self.state in (InteractionState.IDLE, InteractionState.SELECTED):
+                event.ignore()
+            else:
+                event.accept()
+            return
         ctrl_pressed = (event.modifiers() & Qt.KeyboardModifier.ControlModifier)
         if event.key() == Qt.Key.Key_Delete and (
             not self.labelable or self.state != InteractionState.SELECTED or event.isAutoRepeat()
@@ -422,12 +473,7 @@ class ImageCanvas(QGraphicsView):
             super().keyPressEvent(event)
             return
 
-        previous_anchor = self.transformationAnchor()
-        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
-
         self.zoom_by(factor)
-
-        self.setTransformationAnchor(previous_anchor)
         event.accept()
 
     def set_current_class(self, class_id: int | None) -> None:
@@ -444,7 +490,6 @@ class ImageCanvas(QGraphicsView):
             self._selected_label_id = None
             self._finish_drag()
             self._show_selection(None)
-
 
     def _show_selection(self, rect: QRectF | None) -> None:
         """선택 테두리와 화면 크기가 고정된 핸들을 함께 갱신합니다."""
@@ -500,7 +545,7 @@ class ImageCanvas(QGraphicsView):
                     continue
                 offset = pos - self.mapFromScene(marker.pos())
                 distance = offset.manhattanLength()
-                if marker.rect().contains(QPointF(offset)) and distance < nearest:
+                if marker.rect().adjusted(-5, -5, 5, 5).contains(QPointF(offset)) and distance < nearest:
                     self._resize_handle = handle
                     nearest = distance
 
@@ -514,10 +559,7 @@ class ImageCanvas(QGraphicsView):
             else:
                 self._show_selection(None)
                 self.state = InteractionState.IDLE
-                if (
-                    self._current_class_id is None
-                    or not self._image_item.boundingRect().contains(scene_pos)
-                ):
+                if self._current_class_id is None:
                     event.accept()
                     return
                 self.state = InteractionState.SELECTING
@@ -588,7 +630,8 @@ class ImageCanvas(QGraphicsView):
             return
         item.setRect(rect)
         text_bg = item.childItems()[0]
-        text_bg.setPos(rect.left(), max(0.0, rect.top() - text_bg.rect().height()))
+        title_y = rect.top() - text_bg.rect().height()
+        text_bg.setPos(rect.left(), title_y if title_y >= 0 else rect.bottom() + 2)
         self._show_selection(rect)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
