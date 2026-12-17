@@ -27,6 +27,7 @@
     - 화면 배율과 마우스 포인터의 이미지 좌표를 Signal로 전달합니다.
 """
 
+from collections.abc import Iterable
 from pathlib import Path
 from PySide6.QtCore import Qt, QRectF, QPointF, Signal
 from PySide6.QtGui import (
@@ -188,6 +189,10 @@ class ImageCanvas(QGraphicsView):
             (label_id, class_id, item.rect().getRect())
             for label_id, (class_id, item) in self._label_items.items()
         ]
+
+    def reserve_label_ids(self, label_ids: Iterable[int]) -> None:
+        """삭제된 검수 후보의 ID를 새 박스에 재사용하지 않도록 예약합니다."""
+        self._next_idx = max(self._next_idx, max(label_ids, default=-1) + 1)
 
     def clear_image(self) -> None:
         """이미지 전환 시 선택과 편집 상태 및 이전 그래픽을 정리합니다."""

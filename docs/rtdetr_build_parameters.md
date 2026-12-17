@@ -12,7 +12,7 @@ RT-DETRv4를 직접 빌드하려면 다음 객체의 파라미터가 필요합�
 8. 검출 후처리 — PostProcessor
 9. 검증 지표 계산 — CocoEvaluator
 
-아래 값은 [엔진 기본 설정](../externals/RT-DETRv4/configs/defaults.yml)과 [모델별 설정](rtdetr_api.md)을 기준으로 정리했습니다. **사용자 설정**은 직접 변경하도록 권장하는 항목입니다. **자동 결정**은 다른 설정이나 생성한 객체에서 얻으므로 별도로 입력받을 필요가 없습니다.
+아래 값은 [엔진 기본 설정](../externals/RT-DETRv4/configs/defaults.yml)과 [모델별 설정](rtdetr_api.md)을 기준으로 정리했습니다. **사용자 설정**은 설정 파일이나 API에서 조정할 수 있는 항목이며, 모두 UI에 노출된다는 뜻은 아닙니다. **자동 결정**은 다른 설정이나 생성한 객체에서 얻으므로 별도로 입력받을 필요가 없습니다.
 
 ## 1. 검출 모델
 
@@ -99,6 +99,8 @@ RT-DETRv4를 직접 빌드하려면 다음 객체의 파라미터가 필요합�
 
 **자동 결정** — `params`는 검출 모델에서 학습 가능한 파라미터를 추려 구성합니다. [기본 그룹 규칙](../externals/RT-DETRv4/configs/defaults/optimizer.yml)은 백본에 별도 학습률을 적용하고 norm·bn 그룹의 감쇠를 0으로 둡니다. 그룹 간 중복과 누락을 확인해야 합니다. Teacher는 포함하지 않습니다.
 
+앱에서 기존 모델을 재사용하거나 이전 학습 결과로 시작할 때 일반·명시된 그룹별 학습률을 기본값의 1/4로 설정합니다. 매 회차 이전 학습률에서 다시 1/4로 줄이지 않습니다.
+
 ## 4. 학습률 스케줄러
 
 기본 객체는 `FlatCosineLRScheduler`입니다.
@@ -107,15 +109,15 @@ RT-DETRv4를 직접 빌드하려면 다음 객체의 파라미터가 필요합�
 |---|---|
 | `optimizer` | 생성한 옵티마이저. 각 그룹에 `initial_lr` 필요 |
 | `iter_per_epoch` | 학습 DataLoader의 실제 배치 수 |
-| `total_epochs` | 전체 학습 횟수. 앱 `epochs` 기본 70 |
-| `warmup_iter` | 학습률을 올리는 업데이트 횟수. 앱 기본 2000 |
-| `flat_epochs` | 일정한 학습률을 유지하는 구간의 끝. 앱 `flat_epoch` 기본 64 |
-| `no_aug_epochs` | 마지막 최소 학습률 구간. 엔진 `no_aug_epoch` 기본 12 |
+| `total_epochs` | 엔진 기본 200. 앱은 학습 배치 수로 1~100 사이에서 계산 |
+| `warmup_iter` | 설정값 2000과 전체 업데이트 횟수의 5% 중 작은 값 |
+| `flat_epochs` | 일정한 학습률을 유지하는 구간의 끝. 엔진 `flat_epoch` 기본 64, 앱에서는 epoch 비율로 조절 |
+| `no_aug_epochs` | 마지막 최소 학습률 구간. 엔진 `no_aug_epoch` 기본 12, 앱에서는 epoch 비율로 조절 |
 | `lr_gamma`, `scheduler_type` | 최소 학습률 비율 0.5, cosine |
 
-**사용자 설정** — 전체 epoch 수를 받습니다. 고급 옵션으로 warmup, 일정 학습률 구간, 마지막 구간을 조정할 수 있습니다.
+**앱 적용값** — `epoch = min(100, max(1, ceil(400 / 학습 배치 수)))`입니다. 학습·검증에는 누적 확정 데이터 전체를 분할해 사용하며 이미지 샘플링을 적용하지 않습니다.
 
-**확인 사항** — 앱 70 epoch에 64와 12를 그대로 적용하면 코사인 감쇠 구간이 남지 않습니다. `warmup_iter`도 전체 업데이트 횟수와 비교해야 합니다. [스케줄러 원본](../externals/RT-DETRv4/engine/optim/lr_scheduler.py)
+**스케줄 조정** — 앱에서는 flat/no-aug와 증강 전환 epoch를 새 학습 길이에 비례해 조절합니다. 단독 API에서 `total_epochs`만 변경할 때는 나머지 전환 지점도 함께 확인해야 합니다. [스케줄러 원본](../externals/RT-DETRv4/engine/optim/lr_scheduler.py)
 
 ## 5. 지식 증류용 Teacher
 
@@ -138,6 +140,8 @@ DINOv2는 생성자가 있으나 기본 프리셋에는 없습니다. Teacher의
 | LabelingDataset | Bank의 `dataset_version` | 이미지 경로·라벨 스냅샷, `transforms` |
 | BatchImageCollateFunction | `base_size`, `base_size_repeat`, `stop_epoch`, `ema_restart_decay`, `mixup_prob`, `mixup_epochs` | 기준 크기는 입력 해상도와 공유 |
 | DataLoader | `batch_size`, `shuffle`, `num_workers`, `drop_last`, 필요 시 `pin_memory`, `persistent_workers`, `prefetch_factor` | `dataset`, `collate_fn` |
+
+기본 `num_workers`는 학습·검증 모두 0입니다. YAML에는 `persistent_workers=true`가 있으나 worker가 0이면 실행 시 `False`, `prefetch_factor=None`으로 맞춥니다. 앱 학습에서는 `drop_last=False`를 적용합니다.
 
 ### 변환 객체별 파라미터
 
@@ -179,7 +183,7 @@ DINOv2는 생성자가 있으나 기본 프리셋에는 없습니다. Teacher의
 ## 객체 생성 외에 필요한 실행 설정
 
 - 실행 환경 — `device`, `seed`
-- 학습 제어 — `clip_max_norm`, `checkpoint_freq`, `print_freq`
+- 학습 제어 — `clip_max_norm`, `validation_freq=10`, `checkpoint_freq=5`, `print_freq` (마지막 epoch는 검증·저장 모두 수행)
 - 파일 관리 — 시작 체크포인트 경로, 학습 결과 저장 경로
 - 모델과 데이터 선택 — 학습 모드, 모델 크기, 클래스 목록, 검증 분할 비율
 

@@ -4,12 +4,12 @@
 
 ```python
 # MainWindow 메서드 안에서 사용
-self.class_cmb.currentIndexChanged.connect(self._select_class)
+# 클래스 선택 연결은 connect_ui()에 이미 있습니다.
 class_id = self.class_cmb.currentIndex()
 self.log_message_lbl.setText("검수 준비 완료")
 ```
 
-클래스 선택 시그널은 생성자에서 이미 연결합니다. 표의 용도는 화면에서 각 위젯이 맡는 역할이며, 일부 버튼의 실행 로직은 아직 구현 전입니다.
+클래스 선택 시그널은 `connect_ui()`에서 `image_canvas.set_current_class`에 연결합니다. 표의 용도는 화면에서 각 위젯이 맡는 역할이며, 일부 버튼의 실행 로직은 아직 구현 전입니다.
 
 ## 프로젝트별 콤보박스
 
@@ -21,8 +21,15 @@ Fast는 S, Accurate는 L이며 Default는 S/M/L을 선택합니다. 모델 설�
 
 App은 실행 시점에 화면 값을 복사해 [AutolabelPipeline과 RTDETRv4](rtdetr_api.md)에 전달합니다.
 추론 시 처리 이미지와 후보 개수, 학습 시 Epoch 진행률을 표시합니다.
-검수 시작 버튼은 해당 회차의 후보를 모두 승인하고 검출이 없는 이미지를 정상으로 확정합니다.
-검수가 완료되면 학습 버튼이 활성화됩니다. 샘플 모드에서는 미라벨 이미지 중 매회 80장을 무작위로 선택합니다.
+검수 시작 버튼은 후보가 있는 이미지의 검수 모드로 전환합니다. 이미지 승인 즉시 App이 ImageRecord로 변환해 Bank에 반영합니다. 검수 완료는 CSV 저장과 분할·버전 확정을 수행합니다. 일반 편집 라벨은 파일 저장 경로를 사용합니다. 후보가 없는 이미지는 자동으로 정상 확정하지 않습니다. 초기 후보는 전체의 2% 목표에서 부족한 수, 이후 추론은 시작 대화상자의 비율(기본 3%)만큼 Bank의 미확정 이미지에서 선택합니다.
+
+## 상태와 자원의 소유권
+
+- App은 GUI 스레드에서 요청 접수(`pending_step`)와 완료 상태 스냅샷(`completed_step`)을 관리합니다. 중복 요청은 큐에 넣기 전에 차단합니다.
+- Pipeline은 작업 스레드에서 실행 상태·허용 단계·Bank를 소유합니다. 완료 시 `step_finished(step, frozenset(available_steps))`로 스냅샷을 전달합니다. App은 실행 중 Pipeline의 상태 필드를 직접 읽거나 쓰지 않습니다. 취소 Event만 스레드 간 공유합니다.
+- Window의 `available_steps`, `dataset_version`, `bank_image_count`는 작업 결과를 표시하는 값입니다. 화면 갱신 함수는 상태 전이를 요청하지 않습니다. 초기 입력 변경 사건은 App의 `on_inputs_changed()`로 연결합니다.
+- 검수 후보는 이미지 인덱스로 보관하고 해당 이미지 결과만 교체합니다. Canvas는 박스 ID 발급을 소유하며 Window는 `reserve_label_ids()`로 삭제된 후보 ID를 예약합니다.
+- 모델 객체는 가중치 로드와 학습 자원 정리를 소유합니다. Pipeline은 모델의 optimizer·EMA·scheduler 필드를 직접 변경하지 않습니다.
 
 ## 이름 규칙
 
@@ -47,7 +54,7 @@ App은 실행 시점에 화면 값을 복사해 [AutolabelPipeline과 RTDETRv4](
 | `self.zoom_level_lbl` | `zoomLevelLbl` | `QLabel` | 현재 확대율 |
 | `self.zoom_in_btn` | `zoomInBtn` | `QPushButton` | 확대 |
 | `self.fit_image_btn` | `fitImageBtn` | `QPushButton` | 이미지 전체를 화면에 맞추기 |
-| `self.open_settings_btn` | `openSettingsBtn` | `QPushButton` | 설정 |
+| `self.open_settings_btn` | `openSettingsBtn` | `QPushButton` | 설정 버튼 (현재 연결된 동작 없음) |
 | `self.top_divider_frm` | `topDividerFrm` | `QFrame` | 도구 모음 아래 구분선 |
 
 ## 중앙 작업 영역
@@ -57,6 +64,19 @@ App은 실행 시점에 화면 값을 복사해 [AutolabelPipeline과 RTDETRv4](
 | `self.main_spl` | `mainSpl` | `QSplitter` | 좌측 패널, 캔버스, 파일 탐색기 폭 조절 |
 | `self.image_canvas` | `imageCanvas` | `ImageCanvas` | 이미지 표시 및 라벨 박스 편집 |
 | `self.empty_image_lbl` | `emptyImageLbl` | `QLabel` | 이미지가 없을 때 표시할 안내문 |
+
+중앙 `canvas_wgt` 안에 기존 캔버스와 검수 조작부가 배치됩니다. 검수 중에도 오른쪽 라벨링 영역은 사용할 수 있습니다. 파일 열기·저장·재검색·학습 설정·IoU는 잠그며 Confidence는 현재 이미지의 박스 표시만 갱신합니다. 파일 탐색기는 활성화하고 콤보박스를 ‘검수 이미지’로 고정해 검수 대상과 후보 라벨 수를 표시합니다. 목록 클릭으로 검수 이미지를 선택하며 편집·confidence 변경 시 현재 행의 표시 후보 수와 클래스별 수를 갱신합니다. 다른 이미지의 수는 해당 이미지를 열 때 새 confidence 기준으로 갱신합니다. 검수 종료 후 기존 검색어와 필터를 복원합니다.
+
+| Python 속성 | Qt objectName | 타입 | 용도 |
+| --- | --- | --- | --- |
+| `self.canvas_wgt` | `canvasWgt` | `QWidget` | 캔버스와 검수 조작부 컨테이너 |
+| `self.review_wgt` | `reviewWgt` | `QWidget` | 검수 중에만 표시하는 조작부 |
+| `self.review_status_lbl` | `reviewStatusLbl` | `QLabel` | 이미지 위치와 승인·거절·미검수 수 |
+| `self.review_approve_btn` | `reviewApproveBtn` | `QPushButton` | 현재 이미지 승인 record를 Bank로 전달하고 다음 미검수 이미지로 이동 |
+| `self.review_reject_btn` | `reviewRejectBtn` | `QPushButton` | 현재 이미지 거절 후 다음 미검수 이미지로 이동 |
+| `self.review_finish_btn` | `reviewFinishBtn` | `QPushButton` | 확정한 이미지의 CSV 저장 및 Bank 분할·버전 확정 |
+
+이전·다음은 기존 버튼과 `move_image()`를 사용합니다. ↑/↓와 Page Up/Page Down으로도 이동합니다. 검수 중에는 검수 대상 목록, 일반 모드에서는 파일 필터 결과를 기준으로 이동합니다.
 
 ## 왼쪽 패널
 
@@ -81,7 +101,7 @@ App은 실행 시점에 화면 값을 복사해 [AutolabelPipeline과 RTDETRv4](
 | `self.review_hint_lbl` | `reviewHintLbl` | `QLabel` | 검수 대기 수 |
 | `self.training_hint_lbl` | `trainingHintLbl` | `QLabel` | 학습 대상 이미지와 라벨 수 |
 | `self.start_review_btn` | `startReviewBtn` | `QPushButton` | 검수 시작 |
-| `self.start_retrain_btn` | `startRetrainBtn` | `QPushButton` | 학습 시작 및 중지 |
+| `self.start_retrain_btn` | `startRetrainBtn` | `QPushButton` | 학습 시작 |
 | `self.start_auto_labeling_btn` | `startAutoLabelingBtn` | `QPushButton` | 학습 모델로 라벨 후보 생성 |
 
 ## 오토라벨링 설정
@@ -96,7 +116,7 @@ App은 실행 시점에 화면 값을 복사해 [AutolabelPipeline과 RTDETRv4](
 | `self.auto_settings_body_wgt` | `autoSettingsBodyWgt` | `QWidget` | 설정 본문 |
 | `self.model_lbl` | `modelLbl` | `QLabel` | 검출 모델 항목명 |
 | `self.model_cmb` | `modelCmb` | `QComboBox` | RT-DETRv4 크기 선택 (S, M, L) |
-| `self.training_mode_cmb` | `trainingModeCmb` | `QComboBox` | 학습 모드 (현재 Default만 활성화) |
+| `self.training_mode_cmb` | `trainingModeCmb` | `QComboBox` | 학습 모드 (Default/Fast/Accurate, 설정 오류가 있는 항목은 비활성화) |
 | `self.checkpoint_cmb` | `checkpointCmb` | `QComboBox` | 사전 학습 모델, 이전 학습 결과, 직접 선택, 무작위 초기화 |
 | `self.image_size_cmb` | `imageSizeCmb` | `QComboBox` | 학습 및 검증 입력 해상도 |
 | `self.model_path_lbl` | `modelPathLbl` | `QLabel` | 모델 저장 경로 항목명 |
@@ -118,11 +138,13 @@ App은 실행 시점에 화면 값을 복사해 [AutolabelPipeline과 RTDETRv4](
 | `self.auto_progress_lbl` | `autoProgressLbl` | `QLabel` | 진행률 백분율 텍스트 |
 | `self.auto_pgb` | `autoPgb` | `QProgressBar` | 진행률 막대 |
 | `self.processed_images_title_lbl` | `processedImagesTitleLbl` | `QLabel` | 처리 이미지 항목명 |
-| `self.processed_images_lbl` | `processedImagesLbl` | `QLabel` | 처리한 이미지 수와 전체 이미지 수 |
+| `self.processed_images_lbl` | `processedImagesLbl` | `QLabel` | 이번 추론의 처리 수/대상 수 또는 학습 epoch 진행률 |
 | `self.generated_labels_title_lbl` | `generatedLabelsTitleLbl` | `QLabel` | 생성 라벨 항목명 |
 | `self.generated_labels_lbl` | `generatedLabelsLbl` | `QLabel` | 생성된 라벨 수 |
 | `self.pending_labels_title_lbl` | `pendingLabelsTitleLbl` | `QLabel` | 검수 대기 항목명 |
 | `self.pending_labels_lbl` | `pendingLabelsLbl` | `QLabel` | 검수를 기다리는 라벨 수 |
+
+결과 박스 아래 `stop_autolabeling_btn` (`stopAutolabelingBtn`, `QPushButton`)으로 생성·학습 중지를 요청합니다. 현재 이미지 또는 학습 배치 처리 후 중단하며, 중지 요청 후 버튼은 `중지 중…`으로 바뀝니다.
 
 ## 오른쪽 라벨링과 파일 탐색기
 
@@ -146,6 +168,16 @@ App은 실행 시점에 화면 값을 복사해 [AutolabelPipeline과 RTDETRv4](
 | `self.files_tv` | `filesTv` | `QTableView` | 이미지별 라벨 현황 표 |
 | `self.file_totals_lbl` | `fileTotalsLbl` | `QLabel` | 표시 이미지 수와 전체 라벨 수 요약 |
 | `self.rescan_files_btn` | `rescanFilesBtn` | `QPushButton` | 파일 재검색 |
+
+이미지 폴더는 선택 폴더부터 하위 2단계까지 탐색합니다. 파일 목록에는 상대경로를 표시하며 라벨도 같은 상대경로의 `.txt`와 연결합니다.
+
+## 검수 완료 신호와 기록
+
+`review_approve_btn` → `MainWindow.review("approve")` → `review_changed(image_idx, labels)` → `App.on_review_changed()` → `ImageRecord` → `Pipeline.update_review_record()` → `Bank.update_record()` 순서로 승인 즉시 반영합니다. Bank 변경은 작업 스레드에서 수행합니다. 승인 철회는 같은 경로로 미확정 record를 전달합니다.
+
+`review_finish_btn` → `review_submitted()` → `App.request_step(REVIEW, finish_review=True)`는 승인 라벨을 다시 전달하지 않습니다. `MainWindow.review_csv_rows()`가 검수 결과의 독립 스냅샷을 만들고 Pipeline이 작업 스레드에서 `label_io.save_review_csv()`로 저장합니다. 전체 파일을 메모리에 적재하지 않고 임시 파일로 교체한 뒤 Bank의 분할·버전을 확정하고 일반 모드로 돌아갑니다. CSV 저장 실패 시 이미 승인한 record와 검수 화면을 유지하여 완료를 재시도합니다. 일반 모드의 `labels`, `saved_labels`, `modified_images`는 검수 승인으로 변경하지 않습니다.
+
+`review_labels`는 현재 편집된 라벨과 원래 confidence를, `review_candidates`는 삭제된 후보를 포함한 원본 후보와 state를 보관합니다. 승인 후 편집하거나 표시 대상이 달라지면 재승인이 필요합니다. Ctrl+Z/Y로 편집 결과를 복원하면 원본과 다시 비교해 상태를 갱신합니다. CSV 필드는 [README](../README.md#작업-폴더와-검수-csv)를 참고하세요.
 
 ## 하단 상태 표시줄
 

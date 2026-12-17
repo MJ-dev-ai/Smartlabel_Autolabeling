@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from enum import Enum, auto
 from math import ceil, isfinite
 from pathlib import Path
@@ -32,23 +32,16 @@ from random import Random
 from threading import Event
 
 from PySide6.QtCore import QObject, QThread, Signal, Slot
-import torch
 from PIL import Image
 from torchvision.ops import batched_nms, clip_boxes_to_image
 
 from config import config
 
-from src.core.dataset_bank import DatasetBank
-from src.core.label_io import Label
+from src.core.dataset_bank import DatasetBank, ImageRecord
+from src.core.label_io import Label, create_review_csv, save_review_csv
 from src.model.pet_dino.pet_dino import PETDINO
 from src.model.rtdetr.build_config import RTDETRConfig
 from src.model.rtdetr.rtdetr import RTDETRv4
-
-
-class ReviewStatus(Enum):
-    PENDING = auto()
-    APPROVED = auto()
-    REJECTED = auto()
 
 
 @dataclass
@@ -57,7 +50,6 @@ class Prediction:
     class_id: int
     bbox: tuple[float, float, float, float]
     confidence: float | None
-    status: ReviewStatus = ReviewStatus.PENDING
     state: str = "pending"
 
 
@@ -91,11 +83,11 @@ class AutolabelPipeline(QObject):
     """App이 소유한 전용 스레드에서 한 단계씩 실행합니다."""
 
     step_started = Signal(AutolabelSequence)
-    step_finished = Signal(AutolabelSequence)
+    step_finished = Signal(AutolabelSequence, object)
     error_occurred = Signal(str)
     progress_changed = Signal(int, int)
     predictions_ready = Signal(int, object)
-    review_completed = Signal(object, int)
+    review_completed = Signal(int, int)
     training_finished = Signal(object)
     dataset_updated = Signal(int, int)
 
@@ -110,11 +102,10 @@ class AutolabelPipeline(QObject):
 
         self.bank: DatasetBank | None = None
         self.pending_labels: dict[Path, list[Label]] = {}
-        self.reviewed_images: list[Path] = []
+        self.reviewed_images: set[Path] = set()
         self.pet_dino: PETDINO | None = None
         self.detector: RTDETRv4 | None = None
         self.best_version: int | None = None  # 현재 선택된 최고 모델 버전
-        self.best_score: float | None = None  # 선택된 모델의 mAP@50:95
 
     @property
     def running(self) -> bool:
@@ -127,12 +118,7 @@ class AutolabelPipeline(QObject):
         if step == S.MODEL_GENERATE:
             if self.detector is None:
                 return RTDETRv4.from_checkpoint(options["weights"])
-            checkpoint = torch.load(options["weights"], map_location="cpu", weights_only=True)
-            state = (checkpoint["ema"]["module"] if checkpoint.get("ema") is not None
-                     else checkpoint["model"])
-            self.detector.model.load_state_dict(state)
-            self.detector.ema = None
-            self.detector.optimizer = self.detector.scheduler = self.detector.scaler = None
+            self.detector.prepare_inference(options["weights"])
             return self.detector
         if step == S.TRAIN:
             cfg = RTDETRConfig.from_selection(**options["selection"])
@@ -141,9 +127,7 @@ class AutolabelPipeline(QObject):
             cfg.train.loader.drop_last = False
             count = len(self.bank.versions[self.bank.current_version].train_indices)
             batch_size = min(cfg.train.loader.batch_size, count)
-            if not batch_size:
-                raise ValueError("학습 이미지가 없습니다.")
-            batches = count // batch_size if cfg.train.loader.drop_last else ceil(count / batch_size)
+            batches = ceil(count / batch_size)
             previous_epochs = cfg.scheduler.total_epochs
             cfg.scheduler.total_epochs = min(config.TRAIN_MAX_EPOCHS, max(1, ceil(config.TRAIN_TARGET_STEPS / batches)))
             ratio = cfg.scheduler.total_epochs / previous_epochs
@@ -156,22 +140,6 @@ class AutolabelPipeline(QObject):
             if cfg.train.collate.stop_epoch is not None:
                 cfg.train.collate.stop_epoch = int(cfg.train.collate.stop_epoch * ratio)
             cfg.train.collate.mixup_epochs = [int(e * ratio) for e in cfg.train.collate.mixup_epochs]
-            if self.detector is not None:
-                current = self.detector.config
-                structure, requested = asdict(current.student), asdict(cfg.student)
-                for student in (structure, requested):
-                    student["backbone"].pop("pretrained", None)
-                if (structure == requested and current.classes == cfg.classes
-                        and current.common.use_teacher == cfg.common.use_teacher
-                        and current.teacher == cfg.teacher):
-                    # 같은 구조는 직전 회차의 best 가중치와 모델 객체를 그대로 사용합니다.
-                    cfg.common.weights = None
-                    cfg.optimizer['lr'] *= config.RETRAIN_LR_RATIO
-                    for group in cfg.common.optimizer_groups:
-                        if 'lr' in group:
-                            group['lr'] *= config.RETRAIN_LR_RATIO
-                    self.detector.config = cfg
-                    return self.detector
             match options["checkpoint"]:
                 case "pretrained":
                     size = options["selection"]["model_size"]
@@ -191,35 +159,54 @@ class AutolabelPipeline(QObject):
                     for group in cfg.common.optimizer_groups:
                         if 'lr' in group:
                             group['lr'] *= config.RETRAIN_LR_RATIO
+                    if self.detector is not None and self.detector.reuse_for_training(cfg, options["weights"]):
+                        return self.detector
             return RTDETRv4(cfg)
         raise ValueError(f"모델을 준비할 수 없는 단계입니다: {step.name}")
 
 
-    def prepare_bank(self, image_paths, labels, options) -> None:
-        """초기 사용자 라벨을 V0로 등록하고 저장된 분할이 있으면 복원합니다."""
+    def prepare_bank(self, image_paths: list[Path], labels: dict[Path, list[Label]]) -> None:
+        """현재 사용자 라벨을 새 실행의 V0로 등록합니다."""
         self.bank = DatasetBank(image_paths, labels)
         self.random.seed(config.RANDOM_SEED)
-        previous = options.get("previous") or {}
-        if "split" in previous:
-            self.bank.restore_split(previous["dataset_version"], **previous["split"])
-            self.best_version = previous["best_version"]
-            self.best_score = previous["best_score"]
+        self.best_version = None
 
     def prepare_generation(self, image_paths, labels, options):
-        """현재 버전은 유지하고 미라벨 이미지에서 추가 생성분만 선택합니다."""
+        """전체 이미지 대비 회차 비율만큼 미라벨 이미지를 선택합니다.
+
+        generation_ratio는 0 초과 1 이하이며 모델 생성 회차에 적용합니다.
+        초기 후보 생성은 기존 초기 확정 목표를 사용합니다.
+        """
         if self.bank is None or (self.prev_step == S.READY and image_paths is not None):
-            self.prepare_bank(image_paths, labels, options)
+            self.prepare_bank(image_paths, labels)
         targets = [i for i, r in enumerate(self.bank.records) if not r.labels and not r.is_normal]
         total = len(self.bank.records)
-        limit = ceil(total * config.AUTOLABEL_ROUND_RATIO)
         if self.active_step == S.PROMPT_GENERATE:
             confirmed = total - len(targets)
             limit = max(0, ceil(total * config.INITIAL_LABEL_RATIO) - confirmed)
+        else:
+            ratio = options.get("generation_ratio", config.AUTOLABEL_ROUND_RATIO)
+            if not 0 < ratio <= 1:
+                raise ValueError("오토라벨링 이미지 비율은 0% 초과 100% 이하여야 합니다.")
+            limit = ceil(total * ratio)
         targets = self.random.sample(targets, min(limit, len(targets)))
         if not targets:
             raise ValueError("추론할 미라벨 이미지가 없습니다.")
         self.pending_labels.clear()
+        self.reviewed_images.clear()
         return targets
+
+    @Slot(int, object, bool)
+    def update_review_record(self, image_idx: int, record: ImageRecord, accepted: bool) -> None:
+        """검수 승인·철회를 즉시 반영합니다. 버전과 분할은 회차 완료 시 확정합니다."""
+        self.bank.update_record(image_idx, record)
+        if accepted:
+            self.reviewed_images.add(record.image_path)
+        else:
+            self.reviewed_images.discard(record.image_path)
+        version = self.bank.versions[self.bank.current_version]
+        count = len(version.train_indices) + len(version.val_indices) + len(self.reviewed_images)
+        self.dataset_updated.emit(self.bank.current_version, count)
 
     def prepare_training(self):
         """학습·검증에 사용할 동일 버전의 데이터 스냅샷을 준비합니다."""
@@ -233,25 +220,30 @@ class AutolabelPipeline(QObject):
     @Slot(AutolabelSequence, object, object, object)
     def run(self, step: AutolabelSequence, image_paths=None, labels=None, options=None) -> None:
         """단계별 준비 → 실행 → 결과 전송 → 상태 전환을 작업 스레드에서 수행합니다."""
-        if step != self.active_step:
-            return
+        self.active_step = step
         options = options or {}
         try:
             self.step_started.emit(step)
             if self.stop_requested.is_set():
                 raise InterruptedError("중지 요청")
+            if step in (S.PROMPT_GENERATE, S.MODEL_GENERATE, S.TRAIN) and "review_csv" in options:
+                path = options["review_csv"]
+                if not path.exists():
+                    paths = image_paths if image_paths is not None else [r.image_path for r in self.bank.records]
+                    create_review_csv(path, options["image_root"], paths)
             match step:
                 case S.IDLE | S.FINISH:
                     self.pending_labels.clear()
                     self.reviewed_images.clear()
                     self.bank = self.pet_dino = self.detector = None
-                    self.best_version = self.best_score = None
+                    self.best_version = None
                     self.predictions_ready.emit(-1, [])
+                    self.dataset_updated.emit(0, 0)
                 case S.INITIALIZE:
                     if action := self._actions.get(step):
                         action()
                 case S.READY:
-                    self.prepare_bank(image_paths, labels, options)
+                    self.prepare_bank(image_paths, labels)
                     version = self.bank.versions[self.bank.current_version]
                     self.dataset_updated.emit(self.bank.current_version,
                                               len(version.train_indices) + len(version.val_indices))
@@ -262,7 +254,7 @@ class AutolabelPipeline(QObject):
                     self.progress_changed.emit(0, len(targets))
                     self.predictions_ready.emit(-1, [])
                     self.pet_dino = self.prepare_model(step, options)
-                    references = [(record.image_path, record.labels.copy())
+                    references = [(record.image_path, record.labels)
                                   for record in self.bank.records if record.labels]
                     self.pet_dino.prepare_prompts(references)
                     for current, idx in enumerate(targets, 1):
@@ -271,10 +263,10 @@ class AutolabelPipeline(QObject):
                         record = self.bank.records[idx]
                         with Image.open(record.image_path) as image:
                             result = self.pet_dino.predict(
-                                images=image.convert("RGB"), confidence=config.PET_DINO_CONFIDENCE,
+                                images=image, confidence=config.PET_DINO_CONFIDENCE,
                             )[0]
                             boxes, predictions = self.convert_predictions(
-                                result, idx, image.size, options, confidence=config.PET_DINO_CONFIDENCE,
+                                result, idx, image.size, options,
                             )
                         self.pending_labels[record.image_path] = boxes
                         self.predictions_ready.emit(idx, predictions)
@@ -290,33 +282,30 @@ class AutolabelPipeline(QObject):
                         record = self.bank.records[idx]
                         with Image.open(record.image_path) as image:
                             result = self.detector.predict(
-                                images=image.convert("RGB"), confidence=options["confidence"],
+                                images=image, confidence=options["confidence"],
                             )[0]
                             boxes, predictions = self.convert_predictions(
-                                result, idx, image.size, options, confidence=options["confidence"],
+                                result, idx, image.size, options,
                             )
                         self.pending_labels[record.image_path] = boxes
                         self.predictions_ready.emit(idx, predictions)
                         self.progress_changed.emit(current, len(targets))
                 case S.REVIEW:
-                    # App이 전달한 이미지별 승인 결과만 기존 확정 데이터에 추가합니다.
-                    approved = {path: boxes.copy() for path, boxes in labels.items()}
-                    if any(not self.pending_labels.get(path) for path in approved):
-                        raise ValueError("이번 회차에 후보가 생성된 이미지만 승인할 수 있습니다.")
-                    reviewed = {r.image_path: r.labels.copy() for r in self.bank.records
+                    if "review_rows" in options:
+                        save_review_csv(options["review_csv"], options["review_rows"])
+                    # 승인 시 이미 반영한 record의 분할과 버전만 확정합니다.
+                    reviewed = {r.image_path: r.labels for r in self.bank.records
                                 if r.labels or r.is_normal}
-                    reviewed.update(approved)
                     version = self.bank.create_version(
                         reviewed, validation_ratio=options["validation_ratio"], seed=options["seed"],
-                        advance=bool(approved),
+                        advance=bool(self.reviewed_images),
                     )
-                    self.reviewed_images = list(approved)
                     self.pending_labels.clear()
                     self.dataset_updated.emit(version, len(reviewed))
-                    self.review_completed.emit(approved, version)
+                    self.review_completed.emit(len(self.reviewed_images), version)
                 case S.TRAIN:
                     if self.bank.current_version == 0:
-                        confirmed = {r.image_path: r.labels.copy() for r in self.bank.records
+                        confirmed = {r.image_path: r.labels for r in self.bank.records
                                      if r.labels or r.is_normal}
                         self.bank.create_version(confirmed, validation_ratio=options.get('validation_ratio', .2),
                                                  seed=config.RANDOM_SEED, advance=False)
@@ -335,14 +324,7 @@ class AutolabelPipeline(QObject):
                     if self.stop_requested.is_set():
                         raise InterruptedError("학습 중지")
                     best = options["output_dir"] / f"best_v{version}.pth"
-                    checkpoint = torch.load(best, map_location="cpu", weights_only=True)
-                    state = (checkpoint["ema"]["module"] if checkpoint.get("ema") is not None
-                             else checkpoint["model"])
-                    self.detector.model.load_state_dict(state)
-                    # 추론이 마지막 epoch의 EMA를 다시 선택하지 않도록 정리합니다.
-                    self.detector.ema = None
-                    self.detector.optimizer = self.detector.scheduler = self.detector.scaler = None
-                    del checkpoint, state
+                    self.detector.prepare_inference(best)
                     info = self.save_training_result(version, options)
                     self.training_finished.emit(info)
             self.prev_step = step
@@ -380,15 +362,13 @@ class AutolabelPipeline(QObject):
             if step == S.FINISH:
                 QThread.currentThread().quit()
             else:
-                self.step_finished.emit(self.prev_step)
+                self.step_finished.emit(self.prev_step, frozenset(self.available_steps))
 
-    def convert_predictions(self, result, image_idx: int, image_size, options, *, confidence: float = 0.0) -> tuple[list[Label], list[Prediction]]:
-        """지정한 confidence 이상인 박스를 클리핑·NMS 후 XYWH 후보로 변환합니다."""
+    def convert_predictions(self, result, image_idx: int, image_size, options) -> tuple[list[Label], list[Prediction]]:
+        """모델이 confidence로 선별한 박스를 클리핑·NMS 후 XYWH로 변환합니다."""
         width, height = image_size
         boxes = clip_boxes_to_image(result["boxes"].float(), (height, width))
         scores, classes = result["scores"].float(), result["labels"].long()
-        accepted = scores >= confidence
-        boxes, scores, classes = boxes[accepted], scores[accepted], classes[accepted]
         keep = batched_nms(boxes, scores, classes, options["iou"])
         labels, predictions = [], []
         for i in keep.tolist():
@@ -409,14 +389,12 @@ class AutolabelPipeline(QObject):
         if not isfinite(score):
             raise ValueError("검증 점수를 확인하세요.")
         weights = output / f"best_v{version}.pth"
-        if not weights.is_file() or not weights.stat().st_size:
-            raise FileNotFoundError(weights)
         size = options["selection"]["model_size"]
         best_version, best_score = version, score
 
         info = dict(
             project=options["project"], classes=options["classes"], size=size,
-            reviewed_images=[str(path) for path in self.reviewed_images],
+            reviewed_images=[str(path) for path in sorted(self.reviewed_images)],
             dataset_version=version, split=self.bank.split_paths(),
             score=score, best_score=best_score,
             best_version=best_version,
@@ -425,5 +403,5 @@ class AutolabelPipeline(QObject):
         temporary = output / "detector.json.tmp"
         temporary.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
         temporary.replace(output / "detector.json")
-        self.best_version, self.best_score = best_version, best_score
+        self.best_version = best_version
         return info

@@ -1,6 +1,5 @@
 """PET-DINO 공식 추론기를 사용하는 visual prompt 검출 API입니다."""
 import sys
-from math import isfinite
 from pathlib import Path
 
 import numpy as np
@@ -8,7 +7,7 @@ import torch
 from PIL import Image
 
 from config.config import PET_DINO, PET_DINO_BERT, PET_DINO_WEIGHTS
-from src.core.label_io import Label
+from src.core.label_io import Label, normalize_label
 
 
 class PETDINO:
@@ -75,18 +74,9 @@ class PETDINO:
         width, height = prompt_image.size
         if width <= 0 or height <= 0:
             raise ValueError('이미지의 너비와 높이는 양수여야 합니다.')
-        for _, class_id, (x, y, w, h) in labels:
-            if (type(class_id) is not int or class_id < 0
-                    or not all(map(isfinite, (x, y, w, h)))
-                    or w <= 0 or h <= 0
-                    or x < -width * 1e-6 or y < -height * 1e-6
-                    or x + w > width * 1.000001 or y + h > height * 1.000001):
-                raise ValueError('참조 라벨의 클래스와 박스 좌표를 확인하세요.')
-            left, top = max(0., x), max(0., y)
-            right, bottom = min(float(width), x + w), min(float(height), y + h)
-            if right <= left or bottom <= top:
-                raise ValueError('참조 박스는 이미지 안에 유효한 면적이 있어야 합니다.')
-            boxes.append([left, top, right, bottom])
+        for label in labels:
+            _, class_id, (x, y, w, h) = normalize_label(label, width, height)
+            boxes.append([x, y, x + w, y + h])
             classes.append(class_id)
         return boxes, classes
 

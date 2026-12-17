@@ -72,6 +72,7 @@ class RTDETRv4(nn.Module):
         self.best_score = float('-inf')
         self._pending_validation = None
         self._interrupted = False
+        self._inference_weights: tuple[Path, int, int] | None = None
 
         requested = device if device is not None else self.config.common.device
         if not requested:
@@ -175,7 +176,7 @@ class RTDETRv4(nn.Module):
         if not len(dataset):
             raise ValueError(f'버전 {version}의 {split} 데이터가 비어 있습니다.')
         for labels in dataset.labels.values():
-            if any(not 0 <= label[1] < self.config.student.decoder.num_classes for label in labels):
+            if any(label[1] >= self.config.student.decoder.num_classes for label in labels):
                 raise ValueError('데이터의 클래스 ID가 모델 클래스 범위를 벗어납니다.')
         loader_options = asdict(cfg.loader)
         # worker가 없으면 PyTorch가 persistent_workers=True를 허용하지 않습니다.
@@ -188,8 +189,6 @@ class RTDETRv4(nn.Module):
             **loader_options,
         )
         loader.shuffle = cfg.loader.shuffle
-        if not len(loader):
-            raise ValueError(f'{split}에 사용할 배치가 없습니다. batch_size와 drop_last를 확인하세요.')
         setattr(self, name, loader)
 
     @torch.inference_mode()
@@ -220,10 +219,11 @@ class RTDETRv4(nn.Module):
             else:
                 outputs = self(inputs)
             results = self.postprocessor(outputs, sizes)
-            return [
-                {key: value[result['scores'] >= confidence].cpu() for key, value in result.items()}
-                for result in results
-            ]
+            predictions = []
+            for result in results:
+                keep = result['scores'] >= confidence
+                predictions.append({key: value[keep].cpu() for key, value in result.items()})
+            return predictions
         finally:
             self.train(previous_mode)
 
@@ -327,6 +327,7 @@ class RTDETRv4(nn.Module):
             if should_stop is not None and should_stop():
                 raise InterruptedError('학습이 취소되었습니다.')
             if self._pending_validation is None:
+                self._inference_weights = None
                 self.train()
                 self.train_loader.set_epoch(epoch)
                 if self.ema is not None:
@@ -405,6 +406,35 @@ class RTDETRv4(nn.Module):
         self._interrupted = False
         self.last_epoch = -1
         self.best_score = float('-inf')
+        self._inference_weights = None
+
+    def reuse_for_training(self, config: RTDETRConfig, weights: Path) -> bool:
+        """구조가 같은 이전 모델만 재사용하고 선택한 가중치와 새 설정을 적용합니다."""
+        current, requested = asdict(self.config.student), asdict(config.student)
+        for student in (current, requested):
+            student['backbone'].pop('pretrained', None)
+        if (current != requested or self.config.classes != config.classes
+                or self.config.common.use_teacher != config.common.use_teacher
+                or self.config.common.teacher_type != config.common.teacher_type
+                or self.config.teacher != config.teacher):
+            return False
+        self.prepare_inference(weights)
+        self.config = deepcopy(config)
+        self.postprocessor = None
+        return True
+
+    def prepare_inference(self, weights: Path) -> None:
+        """선택한 가중치를 적용하고 학습 자원을 정리합니다. 같은 파일은 재로드하지 않습니다."""
+        path = Path(weights).resolve()
+        stat = path.stat()
+        identity = (path, stat.st_mtime_ns, stat.st_size)
+        if self._inference_weights == identity:
+            return
+        self.optimizer = self.scheduler = self.scaler = None
+        self.load_weights(path)
+        self.ema = None
+        self._inference_weights = identity
+        self.eval()
 
     def _data_signature(self, refresh: bool = False) -> dict[str, str] | None:
         """준비한 Dataset 스냅샷의 이미지·라벨·분할 식별 정보를 반환합니다."""
@@ -438,6 +468,7 @@ class RTDETRv4(nn.Module):
         """검출 가중치를 로드합니다. strict=False는 이름·shape가 맞는 항목만 적용합니다."""
         if self.optimizer is not None:
             raise RuntimeError('학습 상태가 있는 모델에는 load_checkpoint를 사용하세요.')
+        self._inference_weights = None
         state = torch.load(path, map_location='cpu', weights_only=True)
         if use_ema and state.get('ema') is not None:
             state = state['ema']['module']
@@ -487,6 +518,7 @@ class RTDETRv4(nn.Module):
         """fit에서 준비한 객체에 학습 상태를 복원합니다. 설정이 다르면 실패합니다."""
         if self.optimizer is None or self.train_loader is None:
             raise RuntimeError('이어 학습은 fit(resume=path)로 실행하세요.')
+        self._inference_weights = None
         state = torch.load(path, map_location='cpu', weights_only=True)
         current = {key: _config_values(value) for key, value in vars(self.config).items()}
         if state['config'] != current or state['batches'] != len(self.train_loader):
@@ -533,5 +565,9 @@ class RTDETRv4(nn.Module):
         instance.model.load_state_dict(
             state['ema']['module'] if use_ema and state['ema'] is not None else state['model']
         )
+        path = Path(path).resolve()
+        stat = path.stat()
+        if use_ema:
+            instance._inference_weights = (path, stat.st_mtime_ns, stat.st_size)
         instance.eval()
         return instance

@@ -1,8 +1,6 @@
 import json
-from copy import deepcopy
 from dataclasses import dataclass, field
 from hashlib import sha256
-from math import isfinite
 from pathlib import Path
 from random import Random
 
@@ -12,16 +10,24 @@ from PIL import Image
 from torch.utils.data import Dataset
 from torchvision import tv_tensors
 
-from src.core.label_io import Label
+from src.core.label_io import Label, normalize_label
 
 
 class LabelingDataset(Dataset):
     def __init__(
         self, image_paths: list[Path], labels: dict[Path, list[Label]], transforms=None,
     ):
+        """라벨을 한 번 검증·정규화하고 이미지 크기와 내용 식별값을 고정합니다."""
         super().__init__()
         self.image_paths = image_paths.copy()
-        self.labels = deepcopy(labels)
+        self.labels = {}
+        self.image_sizes = {}
+        for path in self.image_paths:
+            with Image.open(path) as image:
+                width, height = image.size
+            self.image_sizes[path] = (width, height)
+            self.labels[path] = [normalize_label(label, width, height)
+                                 for label in labels.get(path, [])]
         self.transforms = transforms
         self._epoch = 0
         self.signature = self.fingerprint()
@@ -60,10 +66,6 @@ class LabelingDataset(Dataset):
         boxes, classes, areas = [], [], []
         for _, class_id, bbox in labels:
             x, y, w, h = bbox
-            if (type(class_id) is not int or class_id < 0 or not all(map(isfinite, bbox))
-                    or w <= 0 or h <= 0 or x < 0 or y < 0
-                    or x + w > width + 1e-4 or y + h > height + 1e-4):
-                raise ValueError(f'클래스 또는 박스 좌표를 확인하세요: {path.name}')
             boxes.append((x, y, x + w, y + h))
             classes.append(class_id)
             areas.append(w * h)
@@ -84,11 +86,9 @@ class LabelingDataset(Dataset):
         """JSON 파일 없이 현재 Dataset의 검증 정답을 메모리에 구성합니다."""
         images, annotations = [], []
         for index, path in enumerate(self.image_paths):
-            image, target = self.load_item(index)
-            images.append(dict(id=index, file_name=str(path), width=image.width, height=image.height))
+            width, height = self.image_sizes[path]
+            images.append(dict(id=index, file_name=str(path), width=width, height=height))
             for _, class_id, bbox in self.labels.get(path, []):
-                if class_id >= num_classes:
-                    raise ValueError(f'클래스 ID가 모델 클래스 범위를 벗어납니다: {class_id}')
                 annotations.append(dict(
                     id=len(annotations) + 1, image_id=index, category_id=class_id,
                     bbox=list(bbox), area=bbox[2] * bbox[3], iscrowd=0,
@@ -110,7 +110,6 @@ class LabelingDataset(Dataset):
 @dataclass
 class ImageRecord:
     image_path: Path
-    image_size: tuple[int, int]
     labels: list[Label] = field(default_factory=list)
     is_normal: bool = False
 
@@ -130,22 +129,22 @@ class DatasetBank:
         self.versions: dict[int, DatasetVersion] = {self.current_version: DatasetVersion()}
 
         for idx, image_path in enumerate(image_paths):
-            with Image.open(image_path) as image:
-                image_size = image.size
-
             image_labels = labels.get(image_path, [])
             is_normal = image_path in labels and not image_labels
 
             self.records.append(
                 ImageRecord(
                     image_path=image_path,
-                    image_size=image_size,
-                    labels=deepcopy(image_labels),
+                    labels=image_labels.copy(),
                     is_normal=is_normal,
                 )
             )
             if image_labels or is_normal:
                 self.versions[0].train_indices.append(idx)
+
+    def update_record(self, image_idx: int, record: ImageRecord) -> None:
+        """현재 검수 이미지의 승인 또는 철회를 반영하고 분할은 유지합니다."""
+        self.records[image_idx] = record
 
     def restore_split(self, version: int, train: list[str], val: list[str]) -> None:
         """이전 실행의 분할을 파일 경로로 복원하고 현재 라벨을 사용합니다."""
@@ -186,14 +185,13 @@ class DatasetBank:
         known = {record.image_path for record in self.records}
         additions = []
         for path in labels.keys() - known:
-            with Image.open(path) as image:
-                additions.append(ImageRecord(path, image.size))
+            additions.append(ImageRecord(path))
         self.records.extend(sorted(additions, key=lambda record: str(record.image_path)))
 
         eligible = []
         for idx, record in enumerate(self.records):
             path = record.image_path
-            record.labels = deepcopy(labels[path]) if path in labels else []
+            record.labels = labels[path].copy() if path in labels else []
             record.is_normal = path in labels and not record.labels
             if record.labels or record.is_normal:
                 eligible.append(idx)
