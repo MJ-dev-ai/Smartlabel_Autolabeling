@@ -27,19 +27,11 @@ PET_DINO = EXTERNALS / "PET-DINO"
 RTDETR = EXTERNALS / "RT-DETRv4"
 
 # Model Paths
-<<<<<<< Updated upstream
-MODELS = ROOT / "assets" / "models"
+MODELS = ASSETS / "model"
+WEIGHTS = MODELS / "weights"
 PET_DINO_WEIGHTS = MODELS / "pet_dino.pth"
-BERT_PATH = MODELS / "bert-base-uncased"
+PET_DINO_BERT = MODELS / "bert-base-uncased"
 RTDETR_M_WEIGHTS = MODELS / "RTv4-M-hgnet.pth"
-MODEL = ROOT / "model"
-=======
-MODEL = ASSETS / "model"
-PRETRAINED = MODEL / "pretrained"
->>>>>>> Stashed changes
-WEIGHTS = MODEL / "weights"
-PET_DINO_WEIGHTS = PRETRAINED / "pet_dino" / "model.pth"
-PET_DINO_BERT = PRETRAINED / "pet_dino" / "bert-base-uncased"
 
 # Output Paths
 OUTPUT = ROOT / "output"

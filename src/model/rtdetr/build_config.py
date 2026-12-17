@@ -249,6 +249,7 @@ class RuntimeConfig:
     iou_threshold: float
     dataset_version: int | None = None
     validation_ratio: float = 0.2
+    validation_freq: int = 10
 
 
 class RTDETRConfig:
@@ -431,5 +432,6 @@ class RTDETRConfig:
             iou_threshold=cfg["val_match_iou_threshold"],
             dataset_version=cfg.get("dataset_version"),
             validation_ratio=cfg.get("validation_ratio", 0.2),
+            validation_freq=cfg.get("validation_freq", 10),
         )
         return self

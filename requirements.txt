@@ -1,4 +1,6 @@
 # Python 3.13 (Windows x64)
+# For the verified Python 3.11 PET-DINO + RT-DETRv4 environment,
+# install requirements-petdino.txt instead (do not combine the two files).
 --extra-index-url https://download.pytorch.org/whl/cu128
 
 PySide6>=6.6,<7
@@ -38,7 +40,10 @@ transformers==4.57.1
 
 # PET-DINO inference (vendored mmdet in externals/PET-DINO)
 # Do not install the PyPI mmdet package: PET-DINO requires its modified sources.
+# Install PyTorch first, then MMEngine/MMCV with OpenMIM (see README.md).
+# pip -r alone does not select the OpenMMLab PyTorch/CUDA wheel index.
 mmengine>=0.7.1,<1.0.0
+mmcv>=2.0.0rc4,<2.2.0
 pycocotools
 shapely
 six
@@ -46,7 +51,3 @@ terminaltables
 rich
 fairscale
 nltk
-# Build the CUDA wheel first on Windows (see README.md).
---find-links .mmcv-build/wheels
---only-binary mmcv
-mmcv>=2.0.0rc4,<2.2.0

@@ -423,7 +423,8 @@ class DetInferencer(BaseInferencer):
             elif prompt_type == 'Visual' and prompt_image is not None:
                 ori_prompt_image = [prompt_image] * len(ori_inputs)
             elif prompt_type == 'Visual' and prompt_image is None:
-                print('Predict : No prompt_image, set input_image as prompt_image.')
+                if get_visual_prompt_from_current_iter:
+                    print('Predict : No prompt_image, set input_image as prompt_image.')
                 ori_prompt_image = copy.copy(ori_inputs)
             else: 
                 raise Exception("check your prompt_type and prompt_image")
@@ -486,7 +487,8 @@ class DetInferencer(BaseInferencer):
             elif prompt_type == 'Visual' and prompt_image is not None:
                 ori_prompt_image = [prompt_image] * len(ori_inputs)
             elif prompt_type == 'Visual' and prompt_image is None:
-                print('Predict : No prompt_image, set input_image as prompt_image.')
+                if get_visual_prompt_from_current_iter:
+                    print('Predict : No prompt_image, set input_image as prompt_image.')
                 ori_prompt_image = copy.copy(ori_inputs)
             else: 
                 raise Exception("check your prompt_type and prompt_image") 

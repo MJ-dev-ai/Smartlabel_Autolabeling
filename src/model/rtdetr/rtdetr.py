@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import random
 import re
+from shutil import copyfile
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import asdict, is_dataclass
@@ -177,6 +178,10 @@ class RTDETRv4(nn.Module):
             if any(not 0 <= label[1] < self.config.student.decoder.num_classes for label in labels):
                 raise ValueError('데이터의 클래스 ID가 모델 클래스 범위를 벗어납니다.')
         loader_options = asdict(cfg.loader)
+        # worker가 없으면 PyTorch가 persistent_workers=True를 허용하지 않습니다.
+        if loader_options['num_workers'] == 0:
+            loader_options['persistent_workers'] = False
+            loader_options['prefetch_factor'] = None
         loader_options['batch_size'] = min(loader_options['batch_size'], len(dataset))
         loader = data.DataLoader(
             dataset, collate_fn=data.BatchImageCollateFunction(**asdict(cfg.collate)),
@@ -248,6 +253,7 @@ class RTDETRv4(nn.Module):
                 conf_threshold=self.config.runtime.conf_threshold,
                 iou_threshold=self.config.runtime.iou_threshold,
                 should_stop=should_stop,
+                use_amp=self.config.amp.enabled and self.device.type == 'cuda',
             )
             return stats
         finally:
@@ -258,7 +264,7 @@ class RTDETRv4(nn.Module):
         progress: Callable[[int, int], None] | None = None,
         should_stop: Callable[[], bool] | None = None,
     ) -> list[dict[str, Any]]:
-        """설정된 전체 epoch까지 학습합니다. 반복 호출은 마지막 epoch 다음부터 실행합니다.
+        """주기·마지막 epoch에 검증/저장하며 전체 epoch까지 학습합니다.
 
         resume은 설정과 실제 데이터가 같은 체크포인트에만 허용합니다.
         검증 중 취소는 재호출 시 검증을 이어가며, 배치 중 취소는 명시적 복원이 필요합니다.
@@ -268,8 +274,8 @@ class RTDETRv4(nn.Module):
         if self._interrupted and resume is None:
             raise RuntimeError('배치 중단 후에는 체크포인트를 재개하거나 새 학습 회차를 시작하세요.')
         cfg = self.config
-        if cfg.scheduler.total_epochs < 1 or cfg.runtime.checkpoint_freq < 1:
-            raise ValueError('epoch과 checkpoint_freq는 양수여야 합니다.')
+        if min(cfg.scheduler.total_epochs, cfg.runtime.checkpoint_freq, cfg.runtime.validation_freq) < 1:
+            raise ValueError('epoch과 검증·체크포인트 주기는 양수여야 합니다.')
         self.prepare_loader('train')
         self.prepare_loader('val')
         self.prepare_criterion()
@@ -293,13 +299,19 @@ class RTDETRv4(nn.Module):
             for group in self.optimizer.param_groups:
                 group['initial_lr'] = group['lr']
         if self.scheduler is None:
+            scheduler_options = asdict(cfg.scheduler)
+            total_steps = len(self.train_loader) * cfg.scheduler.total_epochs
+            # 작은 데이터셋도 warm-up 뒤 본 학습 구간에 진입하도록 최대 5%로 제한합니다.
+            scheduler_options['warmup_iter'] = min(
+                cfg.scheduler.warmup_iter, max(0, total_steps // 20),
+            )
             self.scheduler = _engine('optim.lr_scheduler').FlatCosineLRScheduler(
-                self.optimizer, iter_per_epoch=len(self.train_loader), **asdict(cfg.scheduler)
+                self.optimizer, iter_per_epoch=len(self.train_loader), **scheduler_options,
             )
         if cfg.common.use_ema and self.ema is None:
             self.ema = _engine('optim.ema').ModelEMA(self.model, **asdict(cfg.ema))
         if cfg.amp.enabled and self.device.type == 'cuda' and self.scaler is None:
-            self.scaler = torch.amp.GradScaler('cuda', **asdict(cfg.amp))
+            self.scaler = torch.cuda.amp.GradScaler(**asdict(cfg.amp))
         if resume is not None:
             self.load_checkpoint(resume)
         elif self.last_epoch < 0 and self._pending_validation is None:
@@ -334,21 +346,34 @@ class RTDETRv4(nn.Module):
                     raise
                 self.update_distillation(epoch, gradients)
                 self._pending_validation = stats
-            metrics = self.val(should_stop=should_stop)
-            score = metrics['coco_eval_bbox'][0]
-            improved = score > self.best_score
+            final_epoch = epoch + 1 == cfg.scheduler.total_epochs
+            validate = (epoch + 1) % cfg.runtime.validation_freq == 0 or final_epoch
+            metrics = self.val(should_stop=should_stop) if validate else None
+            score = metrics['coco_eval_bbox'][0] if metrics is not None else self.best_score
+            improved = metrics is not None and score > self.best_score
             previous_epoch, previous_best = self.last_epoch, self.best_score
             self.last_epoch = epoch
             self.best_score = max(score, self.best_score)
             stats = self._pending_validation
             self._pending_validation = None
             try:
-                if output is not None:
-                    self.save_checkpoint(output / 'last.pth')
-                    if improved:
-                        self.save_checkpoint(output / f'best_v{cfg.runtime.dataset_version}.pth')
-                    if (epoch + 1) % cfg.runtime.checkpoint_freq == 0:
-                        self.save_checkpoint(output / f'checkpoint{epoch:04}.pth')
+                save_periodic = (epoch + 1) % cfg.runtime.checkpoint_freq == 0 or final_epoch
+                if output is not None and (save_periodic or improved):
+                    path = output / ('last.pth' if save_periodic else f'best_v{cfg.runtime.dataset_version}.pth')
+                    self.save_checkpoint(path)
+                    copies = []
+                    if save_periodic:
+                        copies.append(output / f'checkpoint{epoch:04}.pth')
+                        if improved:
+                            copies.append(output / f'best_v{cfg.runtime.dataset_version}.pth')
+                    # GPU 상태 직렬화는 한 번만 하고 동일한 스냅샷을 원자적으로 복사합니다.
+                    for destination in copies:
+                        temporary = destination.with_suffix('.pth.tmp')
+                        try:
+                            copyfile(path, temporary)
+                            temporary.replace(destination)
+                        finally:
+                            temporary.unlink(missing_ok=True)
             except Exception:
                 self.last_epoch, self.best_score = previous_epoch, previous_best
                 self._pending_validation = stats

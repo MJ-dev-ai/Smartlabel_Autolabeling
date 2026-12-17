@@ -25,17 +25,21 @@ def _compute_encoder_transformer_grad_percentage(model: torch.nn.Module) -> floa
     """Compute percentage of gradients attributed to encoder transformer only.
     This avoids collecting/printing any other stats for speed.
     """
-    total_l1 = 0.0
-    enc_l1 = 0.0
+    totals, encoder = [], []
     for name, param in model.named_parameters():
         grad = param.grad
         if grad is None:
             continue
-        val = grad.detach().abs().sum().item()
-        total_l1 += val
+        val = grad.detach().abs().sum()
+        totals.append(val)
         # Support both DDP ('module.') and non-DDP naming
         if name.removeprefix('module.').startswith('encoder.encoder'):
-            enc_l1 += val
+            encoder.append(val)
+    if not totals:
+        return 0.0
+    total = torch.stack(totals).sum()
+    enc = torch.stack(encoder).sum() if encoder else total.new_zeros(())
+    total_l1, enc_l1 = torch.stack((total, enc)).tolist()
     if total_l1 <= 0.0 or not math.isfinite(total_l1):
         return 0.0
     return 100.0 * enc_l1 / total_l1
@@ -90,7 +94,9 @@ def train_one_epoch(self_lr_scheduler, lr_scheduler, model: torch.nn.Module, cri
 
             teacher_encoder_output_for_distillation = None
             if teacher_model is not None:
-                with torch.no_grad():
+                with torch.no_grad(), torch.autocast(
+                    device_type=autocast_device_type, enabled=scaler is not None,
+                ):
                     teacher_encoder_output_for_distillation = teacher_model(samples).detach()
 
             if scaler is not None:
@@ -161,8 +167,9 @@ def train_one_epoch(self_lr_scheduler, lr_scheduler, model: torch.nn.Module, cri
             loss_dict_reduced = dist_utils.reduce_dict(loss_dict)
             loss_value_tensor = sum(loss_dict_reduced.values())
 
-            loss_value = loss_value_tensor.detach().item()
-            loss_dict_reduced = {k: v.detach().item() for k, v in loss_dict_reduced.items()}
+            values = torch.stack([loss_value_tensor, *loss_dict_reduced.values()]).detach().tolist()
+            loss_value = values[0]
+            loss_dict_reduced = dict(zip(loss_dict_reduced, values[1:]))
 
             if not math.isfinite(loss_value):
                 print("Loss is {}, stopping training".format(loss_value))
@@ -285,6 +292,7 @@ def evaluate(
     console_file=None,
     report_predictions=None,
     should_stop=None,
+    use_amp=False,
 ):
     """Evaluate once; optionally retain detached CPU predictions for a final report.
 
@@ -319,7 +327,10 @@ def evaluate(
             samples = samples.to(device)
             targets = [{k: v.to(device) for k, v in t.items()} for t in targets]
 
-            outputs = model(samples)
+            with torch.autocast(device_type=device.type, enabled=use_amp):
+                outputs = model(samples)
+            outputs = {key: value.float() if isinstance(value, torch.Tensor) else value
+                       for key, value in outputs.items()}
 
             orig_target_sizes = torch.stack([t["orig_size"] for t in targets], dim=0)
 
@@ -345,7 +356,11 @@ def evaluate(
                         main_loss_dict[key].detach().item(), n=batch_size
                     )
 
+            results = [{key: value.detach().cpu() for key, value in result.items()}
+                       for result in results]
+            targets = [{key: value.cpu() for key, value in target.items()} for target in targets]
             for result, target in zip(results, targets):
+                # 작은 검출 결과는 CPU에서 순차 매칭해 박스마다 GPU를 기다리지 않습니다.
                 tp, fp, fn = _match_detections(
                     result, target, conf_threshold, iou_threshold
                 )

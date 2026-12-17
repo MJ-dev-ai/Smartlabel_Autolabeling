@@ -26,7 +26,7 @@
 
 ### 알고리즘 선정
 
-초기 후보 생성에는 **PET-DINO의 시각적 프롬프트 검출**을 사용합니다. 작업자가 참조 이미지에 결함 박스와 클래스를 지정하면, 이를 예시로 다른 이미지의 후보를 찾습니다. 현재 추론 API는 한 번의 호출에 참조 이미지 한 장과 여러 박스를 받으며, 여러 참조 이미지의 결과를 합치는 기능은 아직 없습니다.
+초기 후보 생성에는 **PET-DINO의 시각적 프롬프트 검출**을 사용합니다. 작업자가 참조 이미지에 결함 박스와 클래스를 지정하면, 이를 예시로 다른 이미지의 후보를 찾습니다. 현재는 라벨이 있는 모든 참조 이미지의 박스를 특징으로 추출하고 클래스별로 집계해, 대상 이미지 추론에서 재사용합니다.
 
 검수 데이터가 쌓이면 **RT-DETRv4**로 결함 위치와 클래스를 함께 예측합니다. 이후 검수에서 수정한 박스와 새로 발견한 결함을 학습 데이터에 반영합니다.
 
@@ -71,6 +71,8 @@ flowchart TD
 학습 화면에서 모델 크기, 입력 해상도, 시작 가중치와 저장 위치를 선택합니다. 현재 설정은 Default에서 S/M/L 선택을 허용하고, Fast는 S, Accurate는 L로 정해집니다. 에포크·배치 크기 등 실제 실행값은 선택한 설정에서 읽어 실행 전에 보여주도록 연결합니다.
 
 이전 작업의 **중단 지점 재개**와 새 라벨을 반영하는 **다음 학습 회차**를 구분합니다. 재개에는 동일한 데이터와 실행 상태를 사용하고, 새 회차에는 갱신된 데이터를 적용합니다. 체크포인트와 사용한 데이터·설정을 함께 식별할 수 있어야 합니다.
+
+학습 중 검증은 10epoch마다, 체크포인트는 5epoch마다 실행하며 마지막 epoch에는 둘 다 실행합니다. Best 가중치는 검증 점수가 개선된 경우 갱신합니다. CUDA AMP 사용 시 Student·Teacher·검증 forward에 적용하고, warm-up은 설정값과 전체 학습 iteration의 5% 중 작은 값으로 제한합니다. 같은 시점의 체크포인트는 한 번 직렬화한 스냅샷을 복사해 저장합니다.
 
 ### 5단계 · 검증 후 다음 이미지에 적용
 
@@ -140,22 +142,34 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe run.py
 ```
 
-모델 개발 환경에는 CUDA 12.8용 PyTorch와 PET-DINO용 MMCV 연산이 필요합니다. 프로젝트의 `.mmcv-build/wheels/`에 현재 Python, PyTorch, CUDA 및 GPU에 맞는 MMCV wheel이 있으면 아래 설치 명령만 실행합니다.
+### PET-DINO · RT-DETRv4 공용 환경
+
+현재 Windows에서 실행 확인한 조합은 **Python 3.11 · PyTorch 2.1.0+cu121 ·
+TorchVision 0.16.0+cu121 · MMCV 2.1.0 · NumPy 1.26.4**입니다.
+[requirements-petdino.txt](requirements-petdino.txt)에 공용 의존성과 공식 MMCV
+wheel 주소를 고정했습니다. `accelerate`도 고정해 설치 중 PyTorch가 교체되는 것을 막습니다.
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+conda create -n petdino python=3.11 -y
+conda activate petdino
+conda env config vars set PYTHONNOUSERSITE=1
+conda deactivate
+conda activate petdino
+python -m pip install -r requirements-petdino.txt
+python -m pip check
+python -c "import torch, mmcv; from mmcv.ops import MultiScaleDeformableAttention; print(torch.__version__, torch.version.cuda, mmcv.__version__)"
+python run.py
 ```
 
-<<<<<<< Updated upstream
-처음 설치할 때 호환 wheel이 없으면 먼저 MSVC 14.44 x64 개발자 PowerShell에서 CUDA Toolkit 12.8을 선택하고 아래 명령으로 wheel을 만듭니다. `CUDA_HOME`, `CUDA_PATH`, `PATH`가 같은 Toolkit을 가리키는지 확인합니다. 빌드는 현재 GPU를 기준으로 진행됩니다.
+이미 만든 `petdino` 환경은 활성화한 뒤 `python run.py`로 실행합니다.
+기존 `requirements.txt`는 Python 3.13·PyTorch 2.8 계열이므로 이 환경에 덮어 설치하지
+않습니다. PET-DINO의 수정된 `mmdet`은 `externals/PET-DINO`에서 사용하며 별도의
+PyPI `mmdet`은 설치하지 않습니다. `mmcv-lite`로 대체할 수 없습니다.
 
-```powershell
-.\.venv\Scripts\python.exe -m pip install --extra-index-url https://download.pytorch.org/whl/cu128 torch==2.8.0+cu128 numpy==2.2.6 opencv-python-headless==4.11.0.86
-.\.venv\Scripts\python.exe tools/build_mmcv.py
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-```
-
-빌드 스크립트는 MMCV 2.1.0의 소스 사본에서 Python 3.13 버전 판독 코드를 수정하고 빌드 전용 setuptools를 사용합니다. `.mmcv-build/`는 Git에 포함되지 않습니다.
+RT-DETRv4 기본 학습은 DINOv3 teacher도 사용합니다. Teacher 가중치는 현재 설정 기준
+`externals/RT-DETRv4/weights/dinov3_vitb16_pretrain_lvd1689m-73cec8be.pth`에 필요합니다.
+모델 가중치는 pip가 설치하지 않습니다. PET-DINO·BERT와 RT-DETR S/M/L의 위치는
+아래 모델 디렉터리 설명을 따릅니다.
 
 ### 버전 관리 샘플
 
@@ -183,47 +197,43 @@ py -3.13 -m venv .venv
 ### 자동 라벨 후보 생성
 
 1. 프로젝트와 이미지 폴더를 열고 한 장 이상에 참조 박스를 그립니다. 참조 박스가 있는 첫 이미지와 그 이미지의 박스들을 사용합니다.
-2. PET-DINO 추론에는 호환되는 MMCV와 MMEngine 환경이 필요합니다. 기본 경로인 `assets/models/pet_dino.pth`와 `assets/models/bert-base-uncased/`가 없으면 초기 후보 생성 시 파일과 폴더를 선택합니다.
+2. PET-DINO 추론에는 호환되는 MMCV와 MMEngine 환경이 필요합니다. 기본 경로인 `assets/model/pet_dino.pth`와 `assets/model/bert-base-uncased/`가 없으면 초기 후보 생성 시 파일과 폴더를 선택합니다.
 3. Confidence로 최소 신뢰도를, IoU로 같은 클래스의 중복 박스 제거 기준을 지정합니다. 미라벨 이미지만 처리하며 후보는 메모리에 보관합니다. 빈 TXT가 있는 정상 이미지와 기존 라벨은 유지합니다.
 4. 모델 저장 폴더에 같은 프로젝트와 클래스의 완료 기록이 있으면 해당 기록에서 선택한 RT-DETRv4 가중치로 추론합니다.
 5. 일반 모드에서는 남은 미라벨 이미지 전체를 처리합니다. **검수 시작 · 전체 승인**을 누르면 후보가 바로 확정됩니다. 일반 모드의 확정 라벨은 **저장**을 눌러 TXT 파일에 기록합니다.
 
-**Default · M · 사전 학습 모델**을 선택하면 `assets/models/RTv4-M-hgnet.pth`가 있을 때 학습 초기화에 사용합니다. COCO와 프로젝트의 클래스 수가 다르면 크기가 일치하는 파라미터만 가져옵니다. 학습 결과의 기본 저장 위치는 `model/weights/`입니다.
-=======
+**Default · M · 사전 학습 모델**을 선택하면 `assets/model/RTv4-M-hgnet.pth`가 있을 때 학습 초기화에 사용합니다. COCO와 프로젝트의 클래스 수가 다르면 크기가 일치하는 파라미터만 가져옵니다. 학습 결과의 기본 저장 위치는 `assets/model/weights/`입니다.
 ### 모델 파일 배치
 
 모델 파일은 `assets/model/`에서 관리합니다. 기존 RT-DETR 가중치는
-`assets/model/pretrained/`에 두고, 학습 결과의 UI 기본 저장 경로는
+`assets/model/`에 두고, 학습 결과의 UI 기본 저장 경로는
 `assets/model/weights/`입니다. 모델 바이너리와 BERT 파일은 Git에서 제외합니다.
 
 ```text
 assets/model/
-├── pretrained/
-│   ├── RTv4-S-hgnet.pth
-│   ├── RTv4-M-hgnet.pth
-│   ├── RTv4-L-hgnet.pth
-│   └── pet_dino/
-│       ├── model.pth
-│       └── bert-base-uncased/
+├── RTv4-S-hgnet.pth
+├── RTv4-M-hgnet.pth
+├── RTv4-L-hgnet.pth
+├── pet_dino.pth
+├── bert-base-uncased/
 └── weights/
 ```
 
 PET-DINO 체크포인트와 BERT 모델·토크나이저 파일은 별도로 준비해야 합니다.
-`PETDINO()`는 위의 `model.pth`와 BERT 폴더를 기본으로 읽습니다.
+`PETDINO()`는 위의 `pet_dino.pth`와 BERT 폴더를 기본으로 읽습니다.
 다른 파일명을 쓰는 `.pt`·`.pth` 체크포인트는 `weights`로 직접 지정할 수 있습니다.
 체크포인트는 선택한 PET-DINO 모델 설정과 호환되어야 합니다.
 
 ```python
-from config.config import PRETRAINED
+from config.config import MODELS
 from src.model.pet_dino.pet_dino import PETDINO
 
 detector = PETDINO()  # 기본 PET-DINO 체크포인트와 BERT 경로
-# detector = PETDINO(weights=PRETRAINED / "pet_dino" / "custom.pt")
+# detector = PETDINO(weights=MODELS / "custom.pt")
 ```
 
-RT-DETR의 시작 가중치는 `cfg.common.weights = PRETRAINED / "RTv4-S-hgnet.pth"`
+RT-DETR의 시작 가중치는 `cfg.common.weights = MODELS / "RTv4-S-hgnet.pth"`
 처럼 선택한 모델 크기에 맞춰 지정합니다.
->>>>>>> Stashed changes
 
 ### 수동 라벨링
 

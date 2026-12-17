@@ -2,7 +2,8 @@
 task: detection
 print_freq: 10
 output_dir: null
-checkpoint_freq: 4
+checkpoint_freq: 5
+validation_freq: 10
 sync_bn: false
 find_unused_parameters: true
 use_amp: true
