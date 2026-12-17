@@ -10,7 +10,8 @@ APP = ROOT / "app"
 SRC = ROOT / "src"
 CORE = SRC / "core"
 UI = SRC / "ui"
-ICONS = ROOT / "assets" / "icons"
+ASSETS = ROOT / "assets"
+ICONS = ASSETS / "icons"
 
 # Configuration Paths
 CONFIG = ROOT / "config"
@@ -26,12 +27,19 @@ PET_DINO = EXTERNALS / "PET-DINO"
 RTDETR = EXTERNALS / "RT-DETRv4"
 
 # Model Paths
+<<<<<<< Updated upstream
 MODELS = ROOT / "assets" / "models"
 PET_DINO_WEIGHTS = MODELS / "pet_dino.pth"
 BERT_PATH = MODELS / "bert-base-uncased"
 RTDETR_M_WEIGHTS = MODELS / "RTv4-M-hgnet.pth"
 MODEL = ROOT / "model"
+=======
+MODEL = ASSETS / "model"
+PRETRAINED = MODEL / "pretrained"
+>>>>>>> Stashed changes
 WEIGHTS = MODEL / "weights"
+PET_DINO_WEIGHTS = PRETRAINED / "pet_dino" / "model.pth"
+PET_DINO_BERT = PRETRAINED / "pet_dino" / "bert-base-uncased"
 
 # Output Paths
 OUTPUT = ROOT / "output"

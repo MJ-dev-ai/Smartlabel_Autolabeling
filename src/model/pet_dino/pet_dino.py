@@ -7,16 +7,21 @@ import numpy as np
 import torch
 from PIL import Image
 
-from config.config import PET_DINO
+from config.config import PET_DINO, PET_DINO_BERT, PET_DINO_WEIGHTS
 from src.core.label_io import Label
 
 
 class PETDINO:
     def __init__(
-        self, weights: Path, bert_path: Path,
+        self, weights: Path = PET_DINO_WEIGHTS, bert_path: Path = PET_DINO_BERT,
         config: Path = PET_DINO / 'configs/pet_dino/pet_dino_swin-t_8xb4_12e_obj365.py',
         device: str | None = None,
     ) -> None:
+        """assets/model의 기본 가중치를 로드합니다. 별도 경로도 지정할 수 있습니다.
+
+        weights는 PET-DINO 체크포인트(.pt/.pth), bert_path는 BERT 모델과
+        토크나이저 폴더입니다. 필요한 파일이 없으면 FileNotFoundError를 발생시킵니다.
+        """
         for path in (weights, config):
             if not Path(path).is_file():
                 raise FileNotFoundError(path)

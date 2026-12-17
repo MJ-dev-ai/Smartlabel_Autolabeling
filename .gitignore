@@ -28,8 +28,13 @@ desktop.ini
 /projects/
 /output/
 /runs/
+<<<<<<< Updated upstream
 /model/weights/
 /assets/models/
+=======
+/assets/model/pretrained/
+/assets/model/weights/
+>>>>>>> Stashed changes
 *.pt
 *.pth
 *.ckpt

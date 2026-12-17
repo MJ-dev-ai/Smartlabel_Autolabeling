@@ -146,6 +146,7 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
+<<<<<<< Updated upstream
 처음 설치할 때 호환 wheel이 없으면 먼저 MSVC 14.44 x64 개발자 PowerShell에서 CUDA Toolkit 12.8을 선택하고 아래 명령으로 wheel을 만듭니다. `CUDA_HOME`, `CUDA_PATH`, `PATH`가 같은 Toolkit을 가리키는지 확인합니다. 빌드는 현재 GPU를 기준으로 진행됩니다.
 
 ```powershell
@@ -188,6 +189,41 @@ py -3.13 -m venv .venv
 5. 일반 모드에서는 남은 미라벨 이미지 전체를 처리합니다. **검수 시작 · 전체 승인**을 누르면 후보가 바로 확정됩니다. 일반 모드의 확정 라벨은 **저장**을 눌러 TXT 파일에 기록합니다.
 
 **Default · M · 사전 학습 모델**을 선택하면 `assets/models/RTv4-M-hgnet.pth`가 있을 때 학습 초기화에 사용합니다. COCO와 프로젝트의 클래스 수가 다르면 크기가 일치하는 파라미터만 가져옵니다. 학습 결과의 기본 저장 위치는 `model/weights/`입니다.
+=======
+### 모델 파일 배치
+
+모델 파일은 `assets/model/`에서 관리합니다. 기존 RT-DETR 가중치는
+`assets/model/pretrained/`에 두고, 학습 결과의 UI 기본 저장 경로는
+`assets/model/weights/`입니다. 모델 바이너리와 BERT 파일은 Git에서 제외합니다.
+
+```text
+assets/model/
+├── pretrained/
+│   ├── RTv4-S-hgnet.pth
+│   ├── RTv4-M-hgnet.pth
+│   ├── RTv4-L-hgnet.pth
+│   └── pet_dino/
+│       ├── model.pth
+│       └── bert-base-uncased/
+└── weights/
+```
+
+PET-DINO 체크포인트와 BERT 모델·토크나이저 파일은 별도로 준비해야 합니다.
+`PETDINO()`는 위의 `model.pth`와 BERT 폴더를 기본으로 읽습니다.
+다른 파일명을 쓰는 `.pt`·`.pth` 체크포인트는 `weights`로 직접 지정할 수 있습니다.
+체크포인트는 선택한 PET-DINO 모델 설정과 호환되어야 합니다.
+
+```python
+from config.config import PRETRAINED
+from src.model.pet_dino.pet_dino import PETDINO
+
+detector = PETDINO()  # 기본 PET-DINO 체크포인트와 BERT 경로
+# detector = PETDINO(weights=PRETRAINED / "pet_dino" / "custom.pt")
+```
+
+RT-DETR의 시작 가중치는 `cfg.common.weights = PRETRAINED / "RTv4-S-hgnet.pth"`
+처럼 선택한 모델 크기에 맞춰 지정합니다.
+>>>>>>> Stashed changes
 
 ### 수동 라벨링
 
