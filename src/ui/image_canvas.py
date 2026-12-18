@@ -29,7 +29,7 @@
 
 from collections.abc import Iterable
 from pathlib import Path
-from PySide6.QtCore import Qt, QRectF, QPointF, Signal
+from PySide6.QtCore import QEvent, Qt, QRectF, QPoint, QPointF, Signal
 from PySide6.QtGui import (
     QAction, QActionGroup, QColor, QContextMenuEvent, QMouseEvent, QPainter,
     QPen, QPixmap,
@@ -88,6 +88,7 @@ class ImageCanvas(QGraphicsView):
     pointer_moved = Signal(QPointF)
 
     def __init__(self, parent, root_path: Path | None=None, class_names: list[str] | None = None, labelable = True):
+        """이미지·박스·선택 핸들을 그릴 장면과 클래스 변경·삭제 메뉴를 만듭니다."""
         super().__init__(parent)
 
         # Root Path
@@ -123,12 +124,11 @@ class ImageCanvas(QGraphicsView):
         self._selected_label_id: int | None = None
         self._current_class_id: int | None = None
         self._next_idx = 0
-        self._class_names = class_names
         self._box_menu = QMenu(self)
         self._class_actions = QActionGroup(self._box_menu)
         self.set_classes(class_names or [])
         self.setMouseTracking(True)
-        self._box_menu.triggered.connect(self._on_box_action)
+        self._box_menu.triggered.connect(self._on_label_menu_action)
 
         # Interaction State
         self.state = InteractionState.IDLE
@@ -139,8 +139,8 @@ class ImageCanvas(QGraphicsView):
         # Resize State
         self._resize_handle: ResizeHandle | None = None
         self._resize_origin: QRectF | None = None
-        self._handle_size = 10 # 화면 좌표 기준 px
-        self._hit_margin = 10 # 화면 좌표 기준 선택 허용 거리
+        self._handle_size = 8 # 화면 좌표 기준 px
+        self._hit_margin = 4 # 화면 좌표 기준 선택 허용 거리
         self._view_margin = 32 # 화면 좌표 기준 이미지 바깥 편집 여백
         self._min_box_size = 2 # 원본 이미지 좌표 기준 px
         self._handles = {}
@@ -181,7 +181,7 @@ class ImageCanvas(QGraphicsView):
             self._box_menu.addSeparator()
         self._delete_action = self._box_menu.addAction("삭제")
         for class_id, item in self._label_items.values():
-            self._style_label(item, class_id)
+            self._update_label_class_display(item, class_id)
 
     def get_labels(self) -> list[tuple[int, int, tuple[float, float, float, float]]]:
         """현재 라벨을 원본 이미지 좌표의 (label_id, class_id, (x, y, w, h)) 목록으로 반환합니다."""
@@ -195,15 +195,9 @@ class ImageCanvas(QGraphicsView):
         self._next_idx = max(self._next_idx, max(label_ids, default=-1) + 1)
 
     def clear_image(self) -> None:
-        """이미지 전환 시 선택과 편집 상태 및 이전 그래픽을 정리합니다."""
-        self._box_menu.close()
+        """현재 이미지·후보·편집 박스를 지우고 선택·드래그·배율을 초기화합니다."""
+        self.display_labels([])
         self.display_predictions([])
-        for _, item in self._label_items.values():
-            self._scene.removeItem(item)
-        self._label_items.clear()
-        self._selected_label_id = None
-        self._finish_drag()
-        self._show_selection(None)
         self._image_item.setPixmap(QPixmap())
         self.image_size_changed.emit(QRectF())
         self.resetTransform()
@@ -214,11 +208,7 @@ class ImageCanvas(QGraphicsView):
         image_path: Path | str,
         labels: list[tuple[int, int, tuple[float, float, float, float]]] # (label_id, class_id, (x, y, width, height))
     ):
-        """GUI로부터 이미지 path와 라벨 정보를 받아와 화면에 이미지를 띄웁니다.
-        Args:
-            image_path (Path | str): 띄울 이미지의 경로입니다.
-            labels (list): 표기할 라벨의 bounding box 정보입니다.
-        """
+        """이미지 파일과 픽셀 좌표 라벨을 새로 표시하고 선택 상태와 화면 배율을 초기화합니다."""
         image_path = (self._root_path / Path(image_path)).resolve()
 
         if not image_path.is_file() or image_path.suffix.lower() not in IMAGE_EXTENSIONS:
@@ -230,19 +220,27 @@ class ImageCanvas(QGraphicsView):
 
         pixmap.setDevicePixelRatio(1.0)
 
-        self.clear_image()
+        self.display_labels(labels)
+        self.display_predictions([])
         self._image_item.setPixmap(pixmap)
         self._scene.setSceneRect(self._image_item.boundingRect())
         self.image_size_changed.emit(self._image_item.boundingRect())
 
+        self.fit_image()
+
+    def display_labels(self, labels: list) -> None:
+        """현재 이미지의 편집 박스만 교체합니다. 선택·드래그는 초기화하고 이미지와 배율은 유지합니다."""
+        self._box_menu.close()
+        for _, item in self._label_items.values():
+            self._scene.removeItem(item)
+        self._label_items.clear()
+        self._selected_label_id = None
+        self._reset_drag_state()
+        self._update_selection_markers(None)
         for label_id, class_id, box in labels:
-            item = self._display_label(class_id, QRectF(*box))
-            item.setData(0, label_id)
-            item.setData(1, class_id)
+            item = self._create_label_item(class_id, QRectF(*box))
             self._label_items[label_id] = (class_id, item)
         self._next_idx = max(self._label_items, default=-1) + 1
-
-        self.fit_image()
 
     def display_predictions(self, predictions) -> None:
         """미확정 후보를 편집 라벨과 분리된 점선 박스로 표시합니다."""
@@ -277,29 +275,13 @@ class ImageCanvas(QGraphicsView):
         )
         self.resetTransform()
         self.scale(scale, scale)
-        self._update_scene_margin()
+        margin = self._view_margin / self.transform().m11()
+        self._scene.setSceneRect(self._image_item.boundingRect().adjusted(-margin, -margin, margin, margin))
         self.centerOn(bounds.center())
         self.zoom_changed.emit(self.transform().m11())
 
-    def _update_scene_margin(self) -> None:
-        """확대 후에도 가장자리를 화면 안쪽으로 이동할 여유를 유지합니다."""
-        margin = self._view_margin / self.transform().m11()
-        self._scene.setSceneRect(self._image_item.boundingRect().adjusted(-margin, -margin, margin, margin))
-
-    def focus_label(self, label_id: int) -> None:
-        """검수할 박스를 선택하고 주변 영역까지 확대합니다."""
-        rect = self._label_items[label_id][1].rect()
-        self._selected_label_id = label_id
-        self._finish_drag()
-        self._show_selection(rect)
-        margin = max(rect.width(), rect.height(), 32)
-        self.fitInView(rect.adjusted(-margin, -margin, margin, margin),
-                       Qt.AspectRatioMode.KeepAspectRatio)
-        self._update_scene_margin()
-        self.zoom_changed.emit(self.transform().m11())
-
     def zoom_by(self, factor: float, anchor: QPointF | None = None) -> None:
-        """지정한 화면 좌표 아래의 이미지 지점을 유지합니다. 기본은 화면 중심입니다."""
+        """지정한 화면 위치 아래의 이미지 지점을 고정한 채 factor 배율로 확대·축소합니다. 위치 미지정 시 화면 중심을 사용합니다."""
         if self._image_item.pixmap().isNull():
             return
         viewport = self.viewport().rect()
@@ -310,7 +292,8 @@ class ImageCanvas(QGraphicsView):
         if target == current:
             return
         self.scale(target / current, target / current)
-        self._update_scene_margin()
+        margin = self._view_margin / self.transform().m11()
+        self._scene.setSceneRect(self._image_item.boundingRect().adjusted(-margin, -margin, margin, margin))
         visible = QRectF(
             scene_point.x() - point.x() / target, scene_point.y() - point.y() / target,
             viewport.width() / target, viewport.height() / target,
@@ -323,20 +306,20 @@ class ImageCanvas(QGraphicsView):
         self.centerOn(visible.center())
         self.zoom_changed.emit(self.transform().m11())
 
-    def _display_label(self, class_id: int, bbox: QRectF) -> QGraphicsRectItem:
-        """원본 이미지 좌표의 박스와 클래스명을 화면에 표시하고 박스 아이템을 반환합니다."""
+    def _create_label_item(self, class_id: int, bbox: QRectF) -> QGraphicsRectItem:
+        """박스와 클래스 이름표를 만들어 장면에 추가하고 박스 아이템을 반환합니다."""
         item = QGraphicsRectItem(bbox)
         item.setZValue(1)
         text_bg = QGraphicsRectItem(item)
         text_bg.setPen(QPen(Qt.PenStyle.NoPen))
         text_item = QGraphicsSimpleTextItem(text_bg)
         text_item.setBrush(QColor("#FFFFFF"))
-        self._style_label(item, class_id)
+        self._update_label_class_display(item, class_id)
         self._scene.addItem(item)
         return item
 
-    def _style_label(self, item: QGraphicsRectItem, class_id: int) -> None:
-        """현재 박스의 좌표를 유지하면서 클래스 색상과 이름을 갱신합니다."""
+    def _update_label_class_display(self, item: QGraphicsRectItem, class_id: int) -> None:
+        """클래스에 맞춰 박스 테두리 색상과 이름표의 색상·텍스트·위치를 갱신합니다."""
         bbox = item.rect()
         color = label_color[class_id % len(label_color)]
         pen = QPen(color)
@@ -357,76 +340,70 @@ class ImageCanvas(QGraphicsView):
         title_y = bbox.top() - text_bg.rect().height()
         text_bg.setPos(bbox.left(), title_y if title_y >= 0 else bbox.bottom() + 2)
 
-    def _label_at(self, pos: QPointF, *, include_inside: bool = False) -> int | None:
-        """화면 기준 10px 이내의 가장 가까운 테두리, 우클릭은 내부도 선택합니다."""
+    def _label_id_at(self, pos: QPointF) -> int | None:
+        """이미지 좌표에서 이름표 또는 화면 기준 테두리 안쪽 4px에 닿는 라벨 ID를 반환합니다. 없으면 None을 반환합니다."""
         t = self._hit_margin / self.transform().m11()
         selected, nearest = None, float('inf')
         for label_id, (_, item) in reversed(self._label_items.items()):
-            if not item.isVisible():
+            if not item.isVisible() or item.opacity() == 0:
                 continue
+            text_bg = item.childItems()[0]
+            if text_bg.rect().contains(text_bg.mapFromScene(pos)):
+                return label_id
             rect = item.rect()
-            if not rect.adjusted(-t, -t, t, t).contains(pos):
+            if not rect.contains(pos):
                 continue
-            inner = rect.adjusted(t, t, -t, -t)
-            if include_inside or inner.isEmpty() or not inner.contains(pos):
-                dx = max(rect.left() - pos.x(), 0, pos.x() - rect.right())
-                dy = max(rect.top() - pos.y(), 0, pos.y() - rect.bottom())
-                distance = (dx * dx + dy * dy) ** .5
-                if rect.contains(pos):
-                    distance = 0 if include_inside else min(
-                        pos.x() - rect.left(), rect.right() - pos.x(),
-                        pos.y() - rect.top(), rect.bottom() - pos.y(),
-                    )
-                if distance <= t and distance < nearest:
-                    selected, nearest = label_id, distance
+            distance = min(
+                pos.x() - rect.left(), rect.right() - pos.x(),
+                pos.y() - rect.top(), rect.bottom() - pos.y(),
+            )
+            if distance <= t and distance < nearest:
+                selected, nearest = label_id, distance
         return selected
 
     def contextMenuEvent(self, event: QContextMenuEvent) -> None:
-        """우클릭한 박스 또는 키보드로 메뉴를 요청한 현재 선택 박스를 편집합니다."""
+        """우클릭한 박스를 선택하고 클래스 변경·삭제 메뉴를 표시합니다. 키보드 요청은 현재 선택을 사용합니다."""
         event.accept()
         if not self.labelable or self.state not in (InteractionState.IDLE, InteractionState.SELECTED):
             return
         if event.reason() == QContextMenuEvent.Reason.Mouse:
-            label_id = self._label_at(self.mapToScene(event.pos()), include_inside=True)
+            label_id = self._label_id_at(self.mapToScene(event.pos()))
             if label_id is None:
                 return
             self._selected_label_id = label_id
             self.state = InteractionState.SELECTED
-            self._show_selection(self._label_items[label_id][1].rect())
+            self._update_selection_markers(self._label_items[label_id][1].rect())
         if self.state != InteractionState.SELECTED:
             return
-        _, item = self._label_items[self._selected_label_id]
+        class_id, _ = self._label_items[self._selected_label_id]
         for action in self._class_actions.actions():
-            action.setChecked(action.data() == item.data(1))
+            action.setChecked(action.data() == class_id)
         self._box_menu.popup(event.globalPos())
 
-    def _on_box_action(self, action: QAction) -> None:
-        """선택된 박스의 클래스가 달라지거나 박스가 삭제될 때만 GUI에 알립니다."""
+    def _on_label_menu_action(self, action: QAction) -> None:
+        """메뉴 선택에 따라 박스를 삭제하거나 클래스 ID와 표시를 바꾸고 변경 라벨을 전달합니다."""
         if not self.labelable or self.state != InteractionState.SELECTED:
             return
         if action == self._delete_action:
-            self._delete_selected_label()
+            label_id = self._selected_label_id
+            _, item = self._label_items.pop(label_id)
+            self._scene.removeItem(item)
+            self._selected_label_id = None
+            self._update_selection_markers(None)
+            self.state = InteractionState.IDLE
+            self.label_delete_requested.emit(self.get_labels())
             return
         label_id = self._selected_label_id
-        _, item = self._label_items[label_id]
+        previous_class, item = self._label_items[label_id]
         class_id = action.data()
-        if class_id == item.data(1):
+        if class_id == previous_class:
             return
-        self._style_label(item, class_id)
-        item.setData(1, class_id)
+        self._update_label_class_display(item, class_id)
         self._label_items[label_id] = (class_id, item)
         self.label_class_changed.emit(self.get_labels())
 
-    def _delete_selected_label(self) -> None:
-        label_id = self._selected_label_id
-        _, item = self._label_items.pop(label_id)
-        self._scene.removeItem(item)
-        self._selected_label_id = None
-        self._show_selection(None)
-        self.state = InteractionState.IDLE
-        self.label_delete_requested.emit(self.get_labels())
-
     def wheelEvent(self, event):
+        """Ctrl+휠 입력으로 마우스 위치를 중심으로 확대·축소합니다. 다른 휠 입력은 상위 위젯에 넘깁니다."""
         if (self.state not in (InteractionState.IDLE, InteractionState.SELECTED)
             or not event.modifiers() & Qt.KeyboardModifier.ControlModifier):
             event.ignore()
@@ -445,6 +422,7 @@ class ImageCanvas(QGraphicsView):
         event.accept()
 
     def keyPressEvent(self, event):
+        """선택 박스의 클래스·표시·삭제와 확대·축소를 처리하고 창 단축키는 상위에 넘깁니다."""
         if (event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down)
                 and event.modifiers() == Qt.KeyboardModifier.NoModifier):
             # 캔버스 스크롤 대신 MainWindow의 이미지 이동으로 전달합니다.
@@ -462,6 +440,21 @@ class ImageCanvas(QGraphicsView):
         if self.state not in (InteractionState.IDLE, InteractionState.SELECTED):
             event.ignore()
             return
+        if event.modifiers() == Qt.KeyboardModifier.NoModifier:
+            if Qt.Key.Key_0 <= event.key() <= Qt.Key.Key_9:
+                class_id = (event.key() - Qt.Key.Key_1) % 10
+                actions = self._class_actions.actions()
+                if class_id < len(actions):
+                    self._on_label_menu_action(actions[class_id])
+                event.accept()
+                return
+            if event.key() == Qt.Key.Key_H:
+                if self._selected_label_id is not None and not event.isAutoRepeat():
+                    item = self._label_items[self._selected_label_id][1]
+                    item.setOpacity(1 if item.opacity() == 0 else 0)
+                    self._update_selection_markers(item.rect())
+                event.accept()
+                return
         if ctrl_pressed and event.key() in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
             factor = self._zoom_factor
         elif ctrl_pressed and event.key() == Qt.Key.Key_Minus:
@@ -471,19 +464,37 @@ class ImageCanvas(QGraphicsView):
             event.accept()
             return
         elif self.state == InteractionState.SELECTED and event.key() == Qt.Key.Key_Delete:
-            self._delete_selected_label()
+            label_id = self._selected_label_id
+            _, item = self._label_items.pop(label_id)
+            self._scene.removeItem(item)
+            self._selected_label_id = None
+            self._update_selection_markers(None)
+            self.state = InteractionState.IDLE
+            self.label_delete_requested.emit(self.get_labels())
             event.accept()
             return
         else:
-            super().keyPressEvent(event)
+            event.ignore()
             return
 
         self.zoom_by(factor)
         event.accept()
 
-    def set_current_class(self, class_id: int | None) -> None:
-        """새 라벨에 사용할 클래스를 지정합니다. None이면 생성을 중지합니다."""
+    def set_drawing_class(self, class_id: int) -> None:
+        """새로 그릴 박스의 클래스 ID를 지정합니다. 음수이면 박스 생성을 막습니다."""
         self._current_class_id = class_id if class_id >= 0 else None
+
+    def select_relative_label(self, step: int) -> bool:
+        """표시 대상 라벨의 이전·다음을 선택합니다. 목록 끝이나 빈 목록이면 False를 반환합니다."""
+        ids = [idx for idx, (_, item) in self._label_items.items() if item.isVisible()]
+        pos = (ids.index(self._selected_label_id) + step
+               if self._selected_label_id in ids else (0 if step > 0 else len(ids) - 1))
+        if not 0 <= pos < len(ids):
+            return False
+        self._selected_label_id = ids[pos]
+        self.state = InteractionState.SELECTED
+        self._update_selection_markers(self._label_items[ids[pos]][1].rect())
+        return True
 
     def set_label_visibility(self, visible: dict[int, bool]) -> None:
         """현재 이미지의 박스와 클래스명만 숨기거나 표시하며 객체는 유지합니다."""
@@ -492,12 +503,15 @@ class ImageCanvas(QGraphicsView):
             if item.isVisible() != show:
                 item.setVisible(show)
         if self._selected_label_id is not None and not visible.get(self._selected_label_id, True):
+            self._reset_drag_state(cancel=True)
             self._selected_label_id = None
-            self._finish_drag()
-            self._show_selection(None)
+            self.state = InteractionState.IDLE
+            self._update_selection_markers(None)
 
-    def _show_selection(self, rect: QRectF | None) -> None:
-        """선택 테두리와 화면 크기가 고정된 핸들을 함께 갱신합니다."""
+    def _update_selection_markers(self, rect: QRectF | None) -> None:
+        """선택 테두리와 크기 조절 핸들을 배치합니다. rect가 None이면 숨깁니다."""
+        if self._selected_label_id is not None and self._label_items[self._selected_label_id][1].opacity() == 0:
+            rect = None
         self._selected_area.setVisible(rect is not None)
         if rect is not None:
             self._selected_area.setRect(rect)
@@ -509,7 +523,15 @@ class ImageCanvas(QGraphicsView):
                     x * rect.width() / 2, y * rect.height() / 2
                 ))
 
-    def _finish_drag(self) -> None:
+    def _reset_drag_state(self, cancel: bool = False) -> None:
+        """드래그 상태를 끝냅니다. cancel이면 이동·크기 변경 전 박스를 복원하고 그리던 박스는 버립니다."""
+        if cancel:
+            if self.state == InteractionState.UPDATING:
+                class_id, item = self._label_items[self._selected_label_id]
+                item.setRect(self._resize_origin)
+                self._update_label_class_display(item, class_id)
+            rect = self._label_items[self._selected_label_id][1].rect() if self._selected_label_id is not None else None
+            self._update_selection_markers(rect)
         self._active_button = None
         self._last_pos = None
         self._start_scene_pos = None
@@ -522,7 +544,52 @@ class ImageCanvas(QGraphicsView):
             else InteractionState.IDLE
         )
 
+    def _resize_handle_at(self, pos: QPoint) -> ResizeHandle | None:
+        """화면 좌표에 닿는 크기 조절 핸들의 방향을 반환합니다. 겹치면 가장 가까운 것을 반환합니다."""
+        selected, nearest = None, float("inf")
+        for handle, marker in self._handles.items():
+            if not marker.isVisible():
+                continue
+            offset = pos - self.mapFromScene(marker.pos())
+            distance = offset.manhattanLength()
+            if marker.rect().contains(QPointF(offset)) and distance < nearest:
+                selected, nearest = handle, distance
+        return selected
+
+    def _update_cursor(self, pos: QPoint) -> None:
+        """핸들 방향과 박스의 선택 범위에 맞춰 포인터를 표시합니다."""
+        cursor = Qt.CursorShape.ArrowCursor
+        if self.state == InteractionState.PANNING:
+            cursor = Qt.CursorShape.ClosedHandCursor
+        elif self.labelable and not self._image_item.pixmap().isNull():
+            handle = self._resize_handle if self._active_button is not None else self._resize_handle_at(pos)
+            if handle is not None:
+                x, y = handle.value
+                if not x:
+                    cursor = Qt.CursorShape.SizeVerCursor
+                elif not y:
+                    cursor = Qt.CursorShape.SizeHorCursor
+                elif x == y:
+                    cursor = Qt.CursorShape.SizeFDiagCursor
+                else:
+                    cursor = Qt.CursorShape.SizeBDiagCursor
+            elif self.state == InteractionState.UPDATING:
+                cursor = Qt.CursorShape.ClosedHandCursor
+            elif self.state == InteractionState.SELECTING:
+                cursor = Qt.CursorShape.CrossCursor
+            elif self._label_id_at(self.mapToScene(pos)) is not None:
+                cursor = Qt.CursorShape.OpenHandCursor
+        self.viewport().setCursor(cursor)
+
+    def changeEvent(self, event) -> None:
+        """작업 실행 등으로 캔버스가 비활성화되면 완료되지 않은 드래그를 취소합니다."""
+        if event.type() == QEvent.EnabledChange and not self.isEnabled():
+            self._box_menu.close()
+            self._reset_drag_state(cancel=True)
+        super().changeEvent(event)
+
     def mousePressEvent(self, event: QMouseEvent) -> None:
+        """누른 버튼과 위치에 따라 화면 이동, 박스 생성·선택·이동 또는 크기 조절을 시작합니다."""
         if (
             self.state not in (InteractionState.IDLE, InteractionState.SELECTED)
             or self._image_item.pixmap().isNull()
@@ -538,31 +605,21 @@ class ImageCanvas(QGraphicsView):
             and event.modifiers() & Qt.KeyboardModifier.ControlModifier
         ):
             self.state = InteractionState.PANNING
-            self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
         elif button == Qt.MouseButton.LeftButton:
             if not self.labelable:
                 event.accept()
                 return
-            # 작은 박스에서 핸들이 겹치면 가장 가까운 핸들을 선택합니다.
-            nearest = float("inf")
-            for handle, marker in self._handles.items():
-                if not marker.isVisible():
-                    continue
-                offset = pos - self.mapFromScene(marker.pos())
-                distance = offset.manhattanLength()
-                if marker.rect().adjusted(-5, -5, 5, 5).contains(QPointF(offset)) and distance < nearest:
-                    self._resize_handle = handle
-                    nearest = distance
+            self._resize_handle = self._resize_handle_at(pos)
 
             if self._resize_handle is None:
-                self._selected_label_id = self._label_at(scene_pos)
+                self._selected_label_id = self._label_id_at(scene_pos)
 
             if self._selected_label_id is not None:
                 self.state = InteractionState.UPDATING
                 self._resize_origin = self._label_items[self._selected_label_id][1].rect()
-                self._show_selection(self._resize_origin)
+                self._update_selection_markers(self._resize_origin)
             else:
-                self._show_selection(None)
+                self._update_selection_markers(None)
                 self.state = InteractionState.IDLE
                 if self._current_class_id is None:
                     event.accept()
@@ -577,10 +634,11 @@ class ImageCanvas(QGraphicsView):
         self._active_button = button
         self._last_pos = pos
         self._start_scene_pos = scene_pos
+        self._update_cursor(pos)
         event.accept()
 
     def _update_drag(self, event: QMouseEvent) -> None:
-        """이동 및 버튼 해제 시점의 좌표를 화면에 반영합니다."""
+        """마우스 좌표에 따라 화면을 이동하거나 생성·이동·크기 조절 중인 박스를 갱신합니다."""
         pos = event.position().toPoint()
         if self.state == InteractionState.PANNING:
             delta = pos - self._last_pos
@@ -593,12 +651,7 @@ class ImageCanvas(QGraphicsView):
 
         # 드래그 도중 편집이 비활성화되면 변경 전 박스로 복원합니다.
         if not self.labelable:
-            if self.state == InteractionState.UPDATING:
-                class_id, item = self._label_items[self._selected_label_id]
-                item.setRect(self._resize_origin)
-                self._style_label(item, class_id)
-            self._show_selection(self._resize_origin)
-            self._finish_drag()
+            self._reset_drag_state(cancel=True)
             return
 
         bounds = self._image_item.boundingRect()
@@ -637,12 +690,14 @@ class ImageCanvas(QGraphicsView):
         text_bg = item.childItems()[0]
         title_y = rect.top() - text_bg.rect().height()
         text_bg.setPos(rect.left(), title_y if title_y >= 0 else rect.bottom() + 2)
-        self._show_selection(rect)
+        self._update_selection_markers(rect)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        """드래그 중이면 화면이나 박스를 갱신하고, 드래그 중이 아니면 포인터 위치와 커서 모양을 갱신합니다."""
         self.pointer_moved.emit(self.mapToScene(event.position().toPoint()))
         if self._active_button is None:
             super().mouseMoveEvent(event)
+            self._update_cursor(event.position().toPoint())
             return
         self._update_drag(event)
         event.accept()
@@ -657,9 +712,13 @@ class ImageCanvas(QGraphicsView):
             return
 
         self._update_drag(event)
+        if self._active_button is None:
+            event.accept()
+            return
         action = self.state
         origin = self._resize_origin
-        self._finish_drag()
+        self._reset_drag_state()
+        self._update_cursor(event.position().toPoint())
         event.accept()
 
         if action == InteractionState.SELECTING:
@@ -670,9 +729,7 @@ class ImageCanvas(QGraphicsView):
                 return
             label_id = self._next_idx
             self._next_idx += 1
-            item = self._display_label(class_id, bbox)
-            item.setData(0, label_id)
-            item.setData(1, class_id)
+            item = self._create_label_item(class_id, bbox)
             self._label_items[label_id] = (class_id, item)
             self.label_add_requested.emit(self.get_labels())
         elif action == InteractionState.UPDATING:

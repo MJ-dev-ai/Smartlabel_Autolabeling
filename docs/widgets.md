@@ -9,14 +9,14 @@ class_id = self.class_cmb.currentIndex()
 self.log_message_lbl.setText("검수 준비 완료")
 ```
 
-클래스 선택 시그널은 `connect_ui()`에서 `image_canvas.set_current_class`에 연결합니다. 표의 용도는 화면에서 각 위젯이 맡는 역할이며, 일부 버튼의 실행 로직은 아직 구현 전입니다.
+클래스 선택 시그널은 `connect_ui()`에서 `image_canvas.set_drawing_class`에 연결합니다. 표의 용도는 화면에서 각 위젯이 맡는 역할이며, 일부 버튼의 실행 로직은 아직 구현 전입니다.
 
 ## 프로젝트별 콤보박스
 
-[stl_config.yml](../config/projects/stl_config.yml)의 `combos`에서 검출 모델, 학습 모드, 시작 가중치, 입력 해상도를 지정합니다. 각 항목의 `options` 순서대로 표시하고 `default` 값을 선택합니다. 표시명을 따로 지정할 때는 선택값을 키로, 표시명을 값으로 작성합니다.
+[stl_config.yml](../config/projects/stl_config.yml)의 `combos`에서 검출 모델, 학습 모드, 입력 해상도를 지정합니다. 각 항목의 `options` 순서대로 표시하고 `default` 값을 선택합니다. 표시명을 따로 지정할 때는 선택값을 키로, 표시명을 값으로 작성합니다.
 
 프로젝트를 열 때 `RTDETRConfig.from_selection()`으로 모드·모델·해상도 조합을 확인합니다.
-Fast는 S, Accurate는 L이며 Default는 S/M/L을 선택합니다. 모델 설정은
+Fast는 S, Default는 M, Accurate는 L로 자동 설정하며 검출 모델 콤보박스는 비활성화합니다. 모델 설정은
 `externals/RT-DETRv4/configs/defaults.yml`에 모드별 YAML을 병합합니다.
 
 App은 실행 시점에 화면 값을 복사해 [AutolabelPipeline과 RTDETRv4](rtdetr_api.md)에 전달합니다.
@@ -34,7 +34,7 @@ App은 실행 시점에 화면 값을 복사해 [AutolabelPipeline과 RTDETRv4](
 ## 이름 규칙
 
 - Python 속성은 `self.open_project_btn`, Qt의 `objectName`은 `openProjectBtn`처럼 작성합니다. 이름 끝에는 위젯 타입을 붙입니다.
-- [MainUI._set_object_names()](../src/ui/main_ui.py)는 화면 구성이 끝나면 공개 속성 이름에서 Qt 이름을 자동으로 만듭니다. 최상위 창은 `mainWgt`입니다.
+- [MainUI](../src/ui/main_ui.py)는 화면 구성이 끝나면 공개 속성 이름에서 Qt 이름을 자동으로 만듭니다. 최상위 창은 `mainWgt`입니다.
 - 버튼은 `btn`, 라벨은 `lbl`, 콤보 박스는 `cmb`, 한 줄 입력창은 `le`, 실수 입력창은 `dsb`, 진행률 막대는 `pgb`를 씁니다.
 - 프레임은 `frm`, 일반 위젯은 `wgt`, 스크롤 영역은 `sa`, 분할 창은 `spl`, 표는 `tv`, 단축키는 `sc`를 씁니다. 사용자 정의 캔버스는 `canvas`, 표 데이터 모델은 `model`을 씁니다.
 
@@ -88,7 +88,7 @@ App은 실행 시점에 화면 값을 복사해 [AutolabelPipeline과 RTDETRv4](
 
 ## 오토라벨링 실행과 검수
 
-선택한 모델 저장 폴더에서 현재 프로젝트 경로와 클래스 목록이 일치하는 최근 학습 결과를 찾습니다. 정상 종료 후 생성된 `detector.json`과 가중치가 모두 있어야 해당 RT-DETRv4 모델을 표시합니다. 그 전에는 PET-DINO를 표시합니다. 학습 설정에서 다음에 학습할 모델을 바꿔도 현재 후보 생성 모델은 유지됩니다.
+`config.RUNS` (`output/runs/`)에서 현재 프로젝트 경로와 클래스 목록이 일치하는 최근 학습 결과를 찾습니다. 정상 종료 후 생성된 `detector.json`과 가중치가 모두 있어야 해당 RT-DETRv4 모델을 표시합니다. 그 전에는 PET-DINO를 표시합니다. 학습 설정에서 다음에 학습할 모델을 바꿔도 현재 후보 생성 모델은 유지됩니다.
 
 | Python 속성 | Qt objectName | 타입 | 용도 |
 | --- | --- | --- | --- |
@@ -115,13 +115,11 @@ App은 실행 시점에 화면 값을 복사해 [AutolabelPipeline과 RTDETRv4](
 | `self.toggle_auto_settings_btn` | `toggleAutoSettingsBtn` | `QPushButton` | 설정 접기와 펼치기 |
 | `self.auto_settings_body_wgt` | `autoSettingsBodyWgt` | `QWidget` | 설정 본문 |
 | `self.model_lbl` | `modelLbl` | `QLabel` | 검출 모델 항목명 |
-| `self.model_cmb` | `modelCmb` | `QComboBox` | RT-DETRv4 크기 선택 (S, M, L) |
+| `self.model_cmb` | `modelCmb` | `QComboBox` | 학습 모드에 따른 RT-DETRv4 크기 표시 (직접 선택 비활성화) |
 | `self.training_mode_cmb` | `trainingModeCmb` | `QComboBox` | 학습 모드 (Default/Fast/Accurate, 설정 오류가 있는 항목은 비활성화) |
-| `self.checkpoint_cmb` | `checkpointCmb` | `QComboBox` | 사전 학습 모델, 이전 학습 결과, 직접 선택, 무작위 초기화 |
 | `self.image_size_cmb` | `imageSizeCmb` | `QComboBox` | 학습 및 검증 입력 해상도 |
-| `self.model_path_lbl` | `modelPathLbl` | `QLabel` | 모델 저장 경로 항목명 |
-| `self.model_path_le` | `modelPathLe` | `QLineEdit` | 모델 저장 폴더 경로 |
-| `self.browse_model_folder_btn` | `browseModelFolderBtn` | `QPushButton` | 모델 저장 폴더 탐색 |
+| `self.model_path_lbl` | `modelPathLbl` | `QLabel` | 작업 저장 경로 항목명 |
+| `self.model_path_le` | `modelPathLe` | `QLineEdit` | 고정 작업 저장 경로 표시 (읽기 전용) |
 | `self.confidence_lbl` | `confidenceLbl` | `QLabel` | Confidence 항목명 |
 | `self.confidence_slider` | `confidenceSlider` | `QSlider` | 신뢰도 조절 (0~100) |
 | `self.confidence_value_lbl` | `confidenceValueLbl` | `QLabel` | 신뢰도 표시 (0.00~1.00) |
@@ -173,9 +171,9 @@ App은 실행 시점에 화면 값을 복사해 [AutolabelPipeline과 RTDETRv4](
 
 ## 검수 완료 신호와 기록
 
-`review_approve_btn` → `MainWindow.review("approve")` → `review_changed(image_idx, labels)` → `App.on_review_changed()` → `ImageRecord` → `Pipeline.update_review_record()` → `Bank.update_record()` 순서로 승인 즉시 반영합니다. Bank 변경은 작업 스레드에서 수행합니다. 승인 철회는 같은 경로로 미확정 record를 전달합니다.
+`review_approve_btn` → `MainWindow.review("approve")` → `review_changed(image_idx, labels)` → `App.on_review_changed()` → `ImageRecord` → `Pipeline.update_review_record()` → `Bank.records[image_idx]` 교체 순서로 승인 즉시 반영합니다. Bank 변경은 작업 스레드에서 수행합니다. 승인 철회는 같은 경로로 미확정 record를 전달합니다.
 
-`review_finish_btn` → `review_submitted()` → `App.request_step(REVIEW, finish_review=True)`는 승인 라벨을 다시 전달하지 않습니다. `MainWindow.review_csv_rows()`가 검수 결과의 독립 스냅샷을 만들고 Pipeline이 작업 스레드에서 `label_io.save_review_csv()`로 저장합니다. 전체 파일을 메모리에 적재하지 않고 임시 파일로 교체한 뒤 Bank의 분할·버전을 확정하고 일반 모드로 돌아갑니다. CSV 저장 실패 시 이미 승인한 record와 검수 화면을 유지하여 완료를 재시도합니다. 일반 모드의 `labels`, `saved_labels`, `modified_images`는 검수 승인으로 변경하지 않습니다.
+`review_finish_btn` → `review_submitted()` → `App.request_step(REVIEW, finish_review=True)`는 승인 라벨을 다시 전달하지 않습니다. `MainWindow.build_review_csv_rows()`가 검수 결과의 독립 스냅샷을 만들고 Pipeline이 작업 스레드에서 `label_io.save_review_csv()`로 저장합니다. 전체 파일을 메모리에 적재하지 않고 임시 파일로 교체한 뒤 Bank의 분할·버전을 확정하고 일반 모드로 돌아갑니다. CSV 저장 실패 시 이미 승인한 record와 검수 화면을 유지하여 완료를 재시도합니다. 일반 모드의 `labels`, `saved_labels`, `modified_images`는 검수 승인으로 변경하지 않습니다.
 
 `review_labels`는 현재 편집된 라벨과 원래 confidence를, `review_candidates`는 삭제된 후보를 포함한 원본 후보와 state를 보관합니다. 승인 후 편집하거나 표시 대상이 달라지면 재승인이 필요합니다. Ctrl+Z/Y로 편집 결과를 복원하면 원본과 다시 비교해 상태를 갱신합니다. CSV 필드는 [README](../README.md#작업-폴더와-검수-csv)를 참고하세요.
 
@@ -200,3 +198,26 @@ App은 실행 시점에 화면 값을 복사해 [AutolabelPipeline과 RTDETRv4](
 | `self.fullscreen_sc` | `fullscreenSc` | `QShortcut` | F11 전체 화면 전환 |
 | `self.escape_sc` | `escapeSc` | `QShortcut` | Esc 전체 화면 또는 최대화 해제 |
 | `self.status_divider_frms` | `statusDivider1Frm` ~ `statusDivider6Frm` | `list[QFrame]` | 상태 표시줄의 세로 구분선 목록 |
+
+
+### 파이프라인 상태와 자원 수명
+
+`run()`은 작업 성공·중지·실패에 따라 완료 단계를 결정한 뒤 다음 실행 가능 단계를 계산합니다. 실패한 작업을 완료 단계로 올리지 않습니다. 초기화와 종료(`IDLE`, `FINISH`)에서 Bank·후보·모델을 정리합니다.
+
+PET-DINO는 초기 후보 생성과 검수 동안 유지하며, RT-DETR 작업으로 전환할 때 해제합니다. RT-DETR는 구조가 호환되면 재사용하고, 실제 학습 시작 후 실패하거나 중지되면 다음 작업에 사용하지 않도록 해제합니다.
+
+이미지 선택 함수는 Bank나 후보를 초기화하지 않습니다. Bank의 난수 시드는 새 이미지 작업을 준비할 때 초기화하고, 회차별 선택에서는 난수 상태를 이어 사용합니다. READY 이후 수정한 수동 라벨은 기존 V0 Bank에 반영합니다. 후보·승인 목록은 새 후보 생성 회차를 시작할 때 비웁니다.
+
+작업 실패 시 기존 run 경로를 유지합니다. 앱이 작업 도중 종료되면 중지를 요청하고 작업 뒤에 FINISH를 예약해 자원을 정리한 후 스레드 종료를 기다립니다.
+
+
+### 이미지 표시와 편집 상태
+
+Window는 일반 라벨, 저장 기준, 실행 취소·다시 실행 이력과 자동 생성 여부를 관리합니다. Canvas는 그 라벨을 표시하고 드래그 중인 박스만 임시로 변경하며, 편집 완료 시 전체 라벨을 Window에 전달합니다. Canvas의 클래스 ID는 `_label_items`에서만 관리합니다.
+
+`display_image()`는 이미지 파일을 읽고 화면에 맞춥니다. 같은 이미지에서 실행 취소·재실행하거나 검수 모드로 전환할 때는 `display_labels()`로 박스만 교체해 배율을 유지합니다. `clear_image()`는 이미지가 없는 화면으로 돌아갈 때 사용합니다. 드래그 중 Canvas가 비활성화되거나 선택 박스가 숨겨지면 미완료 변경을 취소합니다.
+
+검수 Confidence는 회차 시작 값으로 이미지별 초기화한 뒤 각 이미지의 변경값을 유지합니다. 일반 라벨을 확정하면 후보 오버레이를 숨기고, 실행 취소로 미라벨 상태가 되면 후보를 다시 표시합니다. 로그 출력은 현재 작업 단계를 변경하지 않습니다.
+
+
+전체 라벨링도 기존 후보 생성 루프를 사용하며 `generation_ratio=1.0`으로 미확정 이미지 전체를 선택합니다. 기존 확정 이미지는 검출하지 않습니다. 검수를 생략하면 이번 검출 결과를 모두 승인하고 기존 검수 완료 처리로 Bank의 분할·버전을 확정합니다. 중지·실패 시 처리한 미저장 라벨은 유지하되 전체 승인은 수행하지 않습니다. 파일 기록은 저장 버튼에서 수행합니다.

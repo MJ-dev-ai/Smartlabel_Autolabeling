@@ -39,6 +39,7 @@ AUTOLABEL_ROUND_RATIO = 0.03
 TRAIN_TARGET_STEPS = 400
 TRAIN_MAX_EPOCHS = 100
 RETRAIN_LR_RATIO = 0.25
+TRAINING_MODE_MODELS = {"fast": "S", "default": "M", "accurate": "L"}
 RANDOM_SEED = 42
 IMAGE_SCAN_DEPTH = 2
 PET_DINO_CONFIDENCE = 0.1
@@ -46,6 +47,7 @@ PET_DINO_CONFIDENCE = 0.1
 # Output Paths
 OUTPUT = ROOT / "output"
 LOGS = OUTPUT / "logs"
+RUNS = OUTPUT / "runs"
 LABELS = OUTPUT / "labels"
 PROJECTS = CONFIG / "projects"
 DEFAULT_PROJECT = PROJECTS / "stl_config.yml"
@@ -85,7 +87,7 @@ def load_project(path: Path) -> tuple[str, list[str], dict]:
 def project_choices(combos: dict) -> dict:
     """프로젝트에 지정한 순서로 콤보박스 값과 표시명을 구성한다."""
     choices = {}
-    for key in ("model", "training_mode", "checkpoint", "image_size"):
+    for key in ("model", "training_mode", "image_size"):
         section = combos.get(key)
         if not isinstance(section, dict):
             raise ValueError(f"combos.{key} 설정이 필요합니다.")
@@ -106,6 +108,4 @@ def project_choices(combos: dict) -> dict:
         if section.get("default") not in options:
             raise ValueError(f"combos.{key}.default가 선택지에 없습니다.")
         choices[key] = options
-    if choices["checkpoint"].keys() - {"pretrained", "previous", "custom", "scratch"}:
-        raise ValueError("지원하지 않는 가중치 선택 방식입니다.")
     return choices

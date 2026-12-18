@@ -2,7 +2,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QThread, Signal, Slot
-from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog
+from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox
 
 from config import config
 from src.core.autolabel_pipeline import AutolabelPipeline, AutolabelSequence
@@ -17,6 +17,7 @@ class App(QApplication):
     _review_record = Signal(int, object, bool)
 
     def __init__(self, argv, pipeline_actions=None):
+        """라벨링 창을 만들고 사용자 요청·검수 결과·종료 동작을 작업 스레드와 연결합니다."""
         super().__init__(argv)
         self.window = MainWindow()
         self.window.installEventFilter(self)
@@ -25,7 +26,7 @@ class App(QApplication):
         self.bert_path = config.PET_DINO_BERT
         self.window.step_requested.connect(self.request_step)
         self.window.inputs_changed.connect(self.on_inputs_changed)
-        self.window.stop_autolabeling_btn.clicked.connect(self.stop_pipeline)
+        self.window.stop_autolabeling_btn.clicked.connect(self.request_pipeline_stop)
         self.window.review_submitted.connect(
             lambda: self.request_step(AutolabelSequence.REVIEW, finish_review=True),
         )
@@ -36,6 +37,7 @@ class App(QApplication):
         self.window.update_labeling_panel()
 
     def start_pipeline(self) -> None:
+        """오토라벨링 작업 객체와 전용 스레드를 생성하고 GUI와 결과 시그널을 연결합니다."""
         self.run_dir: Path | None = None
         self.completed_step = AutolabelSequence.IDLE
         self.pending_step: AutolabelSequence | None = None
@@ -47,15 +49,18 @@ class App(QApplication):
         self._review_record.connect(self.pipeline.update_review_record)
         self.pipeline.step_finished.connect(self.on_step_finished)
         self.pipeline.progress_changed.connect(self.window.update_progress)
-        self.pipeline.predictions_ready.connect(self.on_predictions_ready)
-        self.pipeline.review_completed.connect(self.window.apply_review)
+        self.pipeline.predictions_ready.connect(self.window.set_predictions)
+        self.pipeline.review_completed.connect(self.window.finish_review)
         self.pipeline.training_finished.connect(self.window.show_training_result)
+        self.pipeline.full_labels_ready.connect(self.window.apply_full_labels)
+        self.pipeline.full_labeling_finished.connect(self.window.show_full_labeling_result)
         self.pipeline.dataset_updated.connect(self.on_dataset_updated)
         self.pipeline.error_occurred.connect(self.on_pipeline_error)
         self.window.available_steps = frozenset(self.pipeline.available_steps)
         self.pipeline_thread.start()
 
     def eventFilter(self, watched, event):
+        """오토라벨링 작업이 실행 중이면 창 닫기를 막고 완료 후 종료하도록 안내합니다."""
         if watched is self.window and event.type() == QEvent.Type.Close and self.pending_step is not None:
             self.window.log("WARNING", "현재 작업이 완료된 후 종료할 수 있습니다.")
             event.ignore()
@@ -64,18 +69,22 @@ class App(QApplication):
 
     @Slot()
     def shutdown(self) -> None:
+        """앱 종료 시 작업에 중지를 요청하고 FINISH를 예약한 뒤 자원 정리와 스레드 종료를 기다립니다."""
         if self.completed_step == AutolabelSequence.FINISH:
             return
-        if self.pending_step is not None:
-            # 창 닫기를 거치지 않고 Qt 이벤트 루프가 종료되는 경우에도 작업을 기다립니다.
-            self.pipeline_thread.quit()
-            self.pipeline_thread.wait()
-        else:
-            self.request_step(AutolabelSequence.FINISH)
+        # Qt 종료 경로에서는 UI의 요청 제한을 거치지 않고 작업 뒤에 FINISH를 예약합니다.
+        self.pipeline.stop_requested.set()
+        self._run_step.emit(AutolabelSequence.FINISH, None, None, {})
+        self.pipeline_thread.wait()
+        self.pipeline_thread.deleteLater()
 
     @Slot(AutolabelSequence)
     def request_step(self, step: AutolabelSequence, finish_review: bool = False) -> None:
         # 작업 중 들어온 요청은 작업 스레드의 이벤트 큐에 넣지 않습니다.
+        """버튼에서 요청한 작업의 입력과 옵션을 모아 파이프라인에 실행을 요청합니다.
+
+        실행 중이거나 허용되지 않은 단계는 접수하지 않습니다. 필요한 선택 팝업을
+        표시하고 입력을 잠근 뒤 이미지·라벨·옵션을 작업 스레드로 전달합니다."""
         window = self.window
         seq = AutolabelSequence
         if window.reviewing and step != seq.REVIEW:
@@ -97,8 +106,7 @@ class App(QApplication):
         if needs_model:
             options = dict(weights=window.trained_model_path, project=str(window.project_path),
                            classes=window.class_names.copy(),
-                           confidence=window.confidence_slider.value() / 100, iou=window.iou_slider.value() / 100,
-                           seed=config.RANDOM_SEED)
+                           confidence=window.confidence_slider.value() / 100, iou=window.iou_slider.value() / 100)
             if step == seq.MODEL_GENERATE:
                 percent, accepted = QInputDialog.getDouble(
                     window, "오토라벨링 이미지 개수",
@@ -123,7 +131,8 @@ class App(QApplication):
                 options.update(prompt_weights=self.prompt_weights, bert_path=self.bert_path)
             if self.completed_step == seq.READY:
                 images = window.image_paths.copy()
-                labels = {path: boxes.copy() for path, boxes in window.labels.items()}
+                labels = {path: boxes.copy() for path, boxes in window.labels.items()
+                          if path not in window.auto_labeled_images}
             if step == seq.TRAIN:
                 options["selection"] = dict(
                     mode=window.training_mode_cmb.currentData(),
@@ -131,19 +140,11 @@ class App(QApplication):
                     imgsz=window.image_size_cmb.currentData(),
                     classes=window.class_names.copy(),
                 )
-                options["checkpoint"] = window.checkpoint_cmb.currentData()
-                if options["checkpoint"] == "custom":
-                    path, _ = QFileDialog.getOpenFileName(window, "시작 가중치 선택", str(config.MODELS), "*.pth *.pt")
-                    if not path:
-                        return
-                    options["custom_weights"] = Path(path)
+                if window.trained_model_path and window.trained_size != options["selection"]["model_size"]:
+                    options["weights"] = None
 
             if self.run_dir is None:
-                folder = window.model_path_le.text().strip()
-                if not folder:
-                    window.log("WARNING", "모델 저장 폴더를 선택하세요.")
-                    return
-                run_dir = Path(folder) / datetime.now().strftime("run_%Y%m%d_%H%M%S_%f")
+                run_dir = config.RUNS / datetime.now().strftime("run_%Y%m%d_%H%M%S_%f")
                 try:
                     run_dir.mkdir(parents=True, exist_ok=False)
                 except (OSError, ValueError) as exc:
@@ -156,19 +157,44 @@ class App(QApplication):
             if step == seq.TRAIN:
                 options["output_dir"] = self.run_dir / datetime.now().strftime("run_%Y%m%d_%H%M%S_%f")
 
+        if step == seq.FULL_LABELING:
+            dialog = QMessageBox(window)
+            dialog.setWindowTitle("라벨링 종료")
+            dialog.setText("나머지 전체 이미지를 자동 라벨링한 뒤 검수할까요?")
+            dialog.setInformativeText(
+                "기존 확정 라벨은 유지합니다. 현재 Confidence와 IoU를 적용하며, "
+                "결과는 저장 버튼으로 저장합니다."
+            )
+            review_btn = dialog.addButton("전체 검수", QMessageBox.AcceptRole)
+            skip_btn = dialog.addButton("검수 없이 완료", QMessageBox.ActionRole)
+            dialog.addButton("취소", QMessageBox.RejectRole)
+            dialog.exec()
+            if dialog.clickedButton() not in (review_btn, skip_btn):
+                return
+            window.final_review = dialog.clickedButton() == review_btn
+            images = window.image_paths.copy()
+            labels = {path: boxes.copy() for path, boxes in window.labels.items()
+                      if path not in window.auto_labeled_images}
+            options = dict(weights=window.trained_model_path, classes=window.class_names.copy(),
+                           confidence=window.confidence_slider.value() / 100,
+                           iou=window.iou_slider.value() / 100, review=window.final_review)
+            needs_model = True
+            window.image_canvas.setEnabled(False)
         if step == seq.READY:
             images = window.image_paths.copy()
-            labels = {path: boxes.copy() for path, boxes in window.labels.items()}
-        if step in (seq.PROMPT_GENERATE, seq.MODEL_GENERATE, seq.TRAIN):
+            labels = {path: boxes.copy() for path, boxes in window.labels.items()
+                          if path not in window.auto_labeled_images}
+        if step in (seq.PROMPT_GENERATE, seq.MODEL_GENERATE, seq.TRAIN, seq.FULL_LABELING):
             runtime = window.training_modes[window.training_mode_cmb.currentData()].runtime
             options.update(validation_ratio=runtime.validation_ratio, seed=config.RANDOM_SEED)
         if step == seq.REVIEW:
             runtime = window.training_modes[window.training_mode_cmb.currentData()].runtime
             options = dict(validation_ratio=runtime.validation_ratio, seed=config.RANDOM_SEED)
-            if window.reviewing:
+            options["finalize"] = window.final_review
+            if window.reviewing and not window.final_review:
                 root = Path(window.image_path_le.text().strip()).resolve()
                 options["review_csv"] = self.run_dir / "review_results.csv"
-                options["review_rows"] = window.review_csv_rows(root)
+                options["review_rows"] = window.build_review_csv_rows(root)
             window.review_wgt.setEnabled(False)
             window.files_tv.setEnabled(False)
             window.image_canvas.setEnabled(False)
@@ -179,6 +205,7 @@ class App(QApplication):
         self.pending_step = step
         window.available_steps = frozenset()
         window.set_input_controls_enabled(False)
+        window.update_labeling_panel()
         window.stop_autolabeling_btn.setEnabled(needs_model)
         if needs_model:
             window.work_state_lbl.setText("TRAINING" if step == seq.TRAIN else "AUTO_LABELING")
@@ -191,11 +218,11 @@ class App(QApplication):
             self.on_step_finished(step, frozenset())
 
     @Slot()
-    def stop_pipeline(self) -> None:
-        """작업 스레드의 이벤트 큐를 기다리지 않고 안전한 중지 지점에 요청합니다."""
+    def request_pipeline_stop(self) -> None:
+        """현재 후보 생성·전체 라벨링·학습 작업에 중지 요청을 보내고 중지 버튼을 잠급니다."""
         if self.pending_step not in (
             AutolabelSequence.PROMPT_GENERATE, AutolabelSequence.MODEL_GENERATE,
-            AutolabelSequence.TRAIN,
+            AutolabelSequence.TRAIN, AutolabelSequence.FULL_LABELING,
         ):
             return
         self.pipeline.stop_requested.set()
@@ -205,7 +232,7 @@ class App(QApplication):
 
     @Slot(int, object)
     def on_review_changed(self, image_idx: int, labels: list | None) -> None:
-        """승인 라벨을 record로 만들어 Bank 소유 스레드로 즉시 전달합니다."""
+        """승인 라벨 또는 승인 철회를 ImageRecord로 만들어 Bank 작업 스레드에 전달합니다."""
         record = ImageRecord(
             image_path=self.window.image_paths[image_idx],
             labels=labels.copy() if labels is not None else [],
@@ -215,20 +242,18 @@ class App(QApplication):
 
     @Slot(int, int)
     def on_dataset_updated(self, version: int, count: int) -> None:
+        """Bank에서 받은 데이터셋 버전과 확정 이미지 수를 창에 반영하고 로그에 표시합니다."""
         self.window.dataset_version = version
         self.window.bank_image_count = count
         self.window.log("INFO", f"V{version} · 누적 이미지 {count}장")
 
-    @Slot(int, object)
-    def on_predictions_ready(self, image_idx: int, predictions: list) -> None:
-        """작업 스레드의 이미지별 후보를 GUI 스레드에서 반영합니다."""
-        self.window.set_predictions(predictions, image_idx)
-
     @Slot(AutolabelSequence, object)
     def on_step_finished(self, step: AutolabelSequence, available_steps: frozenset) -> None:
+        """작업 종료 후 실행 가능 버튼과 입력을 복원하고, 전체 검수를 선택했으면 검수 화면을 엽니다."""
+        finished = self.pending_step
         self.pending_step = None
         self.completed_step = step
-        if step in (AutolabelSequence.IDLE, AutolabelSequence.READY, AutolabelSequence.FINISH):
+        if finished in (AutolabelSequence.IDLE, AutolabelSequence.FINISH):
             self.run_dir = None
         self.window.stop_autolabeling_btn.setEnabled(False)
         self.window.stop_autolabeling_btn.setText("중지")
@@ -246,20 +271,25 @@ class App(QApplication):
             return
         self.window.set_input_controls_enabled(True)
         self.window.work_state_lbl.setText(step.name)
-        if step in (AutolabelSequence.IDLE, AutolabelSequence.FINISH):
-            self.window.set_predictions([])
+        if finished != AutolabelSequence.FULL_LABELING and step in (AutolabelSequence.IDLE, AutolabelSequence.FINISH):
             self.window.processed_images_title_lbl.setText("처리 이미지")
             self.window.update_progress(0, 0)
-        if step == AutolabelSequence.TRAIN:
-            self.window.find_trained_model()
+        if finished == step == AutolabelSequence.TRAIN:
+            self.window.select_trained_model()
         else:
             self.window.update_labeling_panel()
-        if step == AutolabelSequence.IDLE:
+        if finished == AutolabelSequence.FULL_LABELING:
+            self.window.update_navigation()
+            if self.window.final_review and self.window.predictions:
+                self.window.review("start")
+            else:
+                self.window.final_review = False
+        elif step == AutolabelSequence.IDLE:
             self.on_inputs_changed()
 
     @Slot()
     def on_inputs_changed(self) -> None:
-        """초기 입력이 준비된 사건에서만 Bank 준비를 요청합니다."""
+        """프로젝트·이미지·참조 라벨이 준비되고 READY 실행이 가능하면 Bank 초기화를 요청합니다."""
         window = self.window
         if (self.pending_step is None and AutolabelSequence.READY in window.available_steps
                 and window.project_path is not None and window.image_paths
@@ -268,4 +298,5 @@ class App(QApplication):
 
     @Slot(str)
     def on_pipeline_error(self, message: str) -> None:
+        """작업 스레드에서 받은 오류 메시지를 앱의 오류 로그에 표시합니다."""
         self.window.log("ERROR", message)

@@ -7,7 +7,7 @@ import torch
 from PIL import Image
 
 from config.config import PET_DINO, PET_DINO_BERT, PET_DINO_WEIGHTS
-from src.core.label_io import Label, normalize_label
+from src.core.label_io import Label, validate_label
 
 
 class PETDINO:
@@ -68,14 +68,14 @@ class PETDINO:
         )
 
     @staticmethod
-    def prompt_boxes(prompt_image: Image.Image, labels: list[Label]):
-        """참조 박스 전체를 검사하고 XYWH에서 XYXY로 변환합니다."""
+    def convert_prompt_labels(prompt_image: Image.Image, labels: list[Label]):
+        """참조 라벨을 검증하고 픽셀 XYXY 박스 목록과 클래스 ID 목록을 반환합니다."""
         boxes, classes = [], []
         width, height = prompt_image.size
         if width <= 0 or height <= 0:
             raise ValueError('이미지의 너비와 높이는 양수여야 합니다.')
         for label in labels:
-            _, class_id, (x, y, w, h) = normalize_label(label, width, height)
+            _, class_id, (x, y, w, h) = validate_label(label, width, height)
             boxes.append([x, y, x + w, y + h])
             classes.append(class_id)
         return boxes, classes
@@ -89,7 +89,7 @@ class PETDINO:
             if not labels:
                 continue
             with Image.open(path) as image:
-                boxes, classes = self.prompt_boxes(image, labels)
+                boxes, classes = self.convert_prompt_labels(image, labels)
                 data = self.inferencer.prompt_image_test_pipeline(dict(
                     img=np.asarray(image.convert('RGB'))[:, :, ::-1].copy(),
                     prompt_type='Visual', prompt_bboxes=boxes, prompt_bboxes_labels=classes,
@@ -138,7 +138,7 @@ class PETDINO:
                 not isinstance(prompt_image, Image.Image) or not labels):
             raise ValueError('참조 이미지와 라벨이 필요합니다.')
         if prompt_image is not None:
-            boxes, classes = self.prompt_boxes(prompt_image, labels)
+            boxes, classes = self.convert_prompt_labels(prompt_image, labels)
             prompt_options = dict(
                 prompt_image=np.asarray(prompt_image.convert('RGB'))[:, :, ::-1].copy(),
                 prompt_bboxes=boxes, prompt_bboxes_labels=classes,

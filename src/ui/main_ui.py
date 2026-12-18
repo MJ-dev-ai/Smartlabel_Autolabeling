@@ -8,7 +8,6 @@ from PySide6.QtGui import QIcon, QPainter, QShortcut, QStandardItemModel
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
-    QFileDialog,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -20,7 +19,6 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSlider,
     QSplitter,
-    QStackedLayout,
     QTableView,
     QVBoxLayout,
     QWidget,
@@ -43,6 +41,7 @@ class StatusLabel(QLabel):
     }
 
     def __init__(self):
+        """현재 작업 상태를 색상과 점으로 표시할 라벨을 IDLE 상태로 만듭니다."""
         super().__init__()
         self.setProperty("kind", "status")
         self.setTextFormat(Qt.PlainText)
@@ -51,11 +50,13 @@ class StatusLabel(QLabel):
         self.setText("IDLE")
 
     def setText(self, text: str) -> None:
+        """작업 상태 문자열에 맞는 색상을 적용하고 상태 문구를 표시합니다."""
         color = self.COLORS.get(text.strip().upper(), "#bcbcbc")
         self.setStyleSheet(f"color: {color};")
         super().setText(text)
 
     def paintEvent(self, event):
+        """상태 문구 왼쪽에 현재 글자색과 같은 색의 원형 표시를 그립니다."""
         super().paintEvent(event)
         with QPainter(self) as painter:
             painter.setRenderHint(QPainter.Antialiasing)
@@ -65,6 +66,7 @@ class StatusLabel(QLabel):
 
 
 def label(text, kind=""):
+    """테마용 kind 속성이 지정된 일반 텍스트 QLabel을 만들어 반환합니다."""
     obj = QLabel(text)
     obj.setProperty("kind", kind)
     obj.setTextFormat(Qt.PlainText)
@@ -72,6 +74,7 @@ def label(text, kind=""):
 
 
 def button(text: str, accent: bool = False, *, icon: str = "") -> QPushButton:
+    """문구·강조 여부·아이콘을 적용한 QPushButton을 만들어 반환합니다."""
     obj = QPushButton(text)
     obj.setProperty("accent", accent)
     if icon:
@@ -81,6 +84,7 @@ def button(text: str, accent: bool = False, *, icon: str = "") -> QPushButton:
 
 
 def row(layout, *widgets):
+    """위젯을 가로로 배치해 부모 레이아웃에 추가하고 만든 행을 반환합니다. None은 늘어나는 여백으로 처리합니다."""
     line = QHBoxLayout()
     line.setSpacing(6)
     for widget in widgets:
@@ -93,6 +97,7 @@ def row(layout, *widgets):
 
 
 def section(title):
+    """접고 펼칠 수 있는 패널을 만들고 패널·제목 버튼·본문 위젯·본문 레이아웃을 반환합니다."""
     panel = QFrame()
     panel.setProperty("panel", True)
     outer = QVBoxLayout(panel)
@@ -117,6 +122,7 @@ class MainUI(QWidget):
     """독립 실행 또는 setCentralWidget(MainUI())로 사용하는 라벨링 화면."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
+        """라벨링 창의 도구 모음, 오토라벨링 패널, 캔버스, 파일 탐색기와 상태 표시줄을 배치합니다."""
         super().__init__(parent)
         self.setObjectName("mainWgt")
         available = self.screen().availableGeometry()
@@ -149,6 +155,7 @@ class MainUI(QWidget):
         self.work_state_lbl = StatusLabel()
         self.work_state_lbl.setMinimumWidth(58)
         self.save_labels_btn = button("저장", accent=True, icon="save")
+        self.save_as_btn = button("다른 이름으로 저장")
         self.zoom_out_btn = button("", icon="zoom_out")
         self.zoom_in_btn = button("", icon="zoom_in")
         self.fit_image_btn = button("Fit", icon="fit")
@@ -166,6 +173,7 @@ class MainUI(QWidget):
             self.prev_image_btn,
             self.next_image_btn,
             self.save_labels_btn,
+            self.save_as_btn,
             self.fit_image_btn,
         ):
             control.setMinimumWidth(64)
@@ -184,6 +192,7 @@ class MainUI(QWidget):
             self.open_image_folder_btn,
             self.open_label_folder_btn,
             self.save_labels_btn,
+            self.save_as_btn,
         )
         top.addSpacing(0)
         self._nav_gap = top.itemAt(1).spacerItem()
@@ -241,22 +250,19 @@ class MainUI(QWidget):
         self.image_canvas.zoom_changed.connect(self._show_zoom)
         self.image_canvas.pointer_moved.connect(self._show_pointer)
 
-        self._set_object_names()
-        theme = Path(__file__).with_name("smartlabel.qss")
-        self.setStyleSheet(
-            theme.read_text(encoding="utf-8").replace("ICON_DIR", ICONS.as_posix())
-        )
-
-    def _set_object_names(self) -> None:
-        """공개 UI 속성의 snake_case 이름을 Qt의 camelCase 이름으로 변환합니다."""
         ui_types = (QWidget, QShortcut, QStandardItemModel)
         for name, obj in vars(self).items():
             if name.startswith("_") or not isinstance(obj, ui_types):
                 continue
             first, *rest = name.split("_")
             obj.setObjectName(first + "".join(word.capitalize() for word in rest))
+        theme = Path(__file__).with_name("smartlabel.qss")
+        self.setStyleSheet(
+            theme.read_text(encoding="utf-8").replace("ICON_DIR", ICONS.as_posix())
+        )
 
     def eventFilter(self, watched, event):
+        """캔버스 위치나 크기가 바뀌면 상단 이미지 이동 버튼을 캔버스 중앙에 맞춰 재배치합니다."""
         if watched is self.canvas_wgt and event.type() in (QEvent.Move, QEvent.Resize):
             center = self.canvas_wgt.x() + self.canvas_wgt.width() // 2
             gap = (
@@ -270,6 +276,7 @@ class MainUI(QWidget):
         return super().eventFilter(watched, event)
 
     def _toggle_fullscreen(self) -> None:
+        """전체 화면으로 전환하거나 전체 화면 진입 전의 창 상태로 돌아갑니다."""
         window = self.window()
         if window.isFullScreen():
             self._restore_window()
@@ -278,6 +285,7 @@ class MainUI(QWidget):
         window.showFullScreen()
 
     def _restore_window(self) -> None:
+        """전체 화면 또는 최대화 상태를 해제하고 이전 창 상태에 맞춰 복원합니다."""
         window = self.window()
         if window.isFullScreen() and self._was_maximized:
             window.showMaximized()
@@ -285,22 +293,26 @@ class MainUI(QWidget):
             window.showNormal()
 
     def _show_image_size(self, rect) -> None:
+        """이미지 너비·높이를 표시하고 이미지가 없으면 폴더 열기 안내를 보여줍니다."""
         self.empty_image_lbl.setVisible(rect.isEmpty())
         self.image_size_lbl.setText(
             "— × —" if rect.isEmpty() else f"{rect.width():.0f} × {rect.height():.0f}"
         )
 
     def _show_zoom(self, scale: float) -> None:
+        """현재 확대 배율을 도구 모음과 상태 표시줄에 백분율로 표시합니다."""
         self.zoom_level_lbl.setText(f"{scale:.0%}")
         self.zoom_status_lbl.setText(f"Zoom: {scale:.0%}")
 
     def _show_pointer(self, point) -> None:
+        """포인터가 이미지 안에 있으면 이미지 좌표를 표시하고 밖에 있으면 좌표 표시를 비웁니다."""
         if self.empty_image_lbl.isHidden() and self.image_canvas.sceneRect().contains(point):
             self.cursor_position_lbl.setText(f"X: {int(point.x())}    Y: {int(point.y())}")
         else:
             self.cursor_position_lbl.setText("X: —    Y: —")
 
     def _build_status_bar(self, root: QVBoxLayout) -> None:
+        """작업 상태·로그·프로젝트·이미지 수·포인터 좌표·배율을 보여줄 하단 상태 표시줄을 만듭니다."""
         self.status_bar_frm = QFrame()
         root.addWidget(self.status_bar_frm)
         bar = QHBoxLayout(self.status_bar_frm)
@@ -338,6 +350,7 @@ class MainUI(QWidget):
             bar.addWidget(widget, 1 if widget is self.log_message_lbl else 0)
 
     def _build_controls(self) -> None:
+        """오토라벨링 단계 버튼, 후보 필터와 학습 설정을 담은 왼쪽 설정 패널을 만듭니다."""
         self.controls_wgt = QWidget()
         self.controls_wgt.setMinimumWidth(250)
         self.main_spl.addWidget(self.controls_wgt)
@@ -367,11 +380,11 @@ class MainUI(QWidget):
         self.generation_hint_lbl.setWordWrap(True)
         self.generate_initial_labels_btn = button("초기 라벨 후보 생성 (참조 0개)", accent=True)
         self.start_auto_labeling_btn = button("오토라벨링 시작", accent=True)
-        self._generation = QStackedLayout()
-        self._generation.addWidget(self.generate_initial_labels_btn)
-        self._generation.addWidget(self.start_auto_labeling_btn)
-        form.addLayout(self._generation)
-        form.addWidget(self.generation_hint_lbl)
+        self.start_auto_labeling_btn.setToolTip("현재 회차의 검출 모델 학습이 완료되면 실행할 수 있습니다.")
+        form.addWidget(self.generate_initial_labels_btn)
+        self.initial_hint_lbl = label("", "muted")
+        self.initial_hint_lbl.setWordWrap(True)
+        form.addWidget(self.initial_hint_lbl)
         self.generate_initial_labels_btn.setEnabled(False)
         self.start_auto_labeling_btn.setEnabled(False)
         form.addSpacing(5)
@@ -387,6 +400,14 @@ class MainUI(QWidget):
         form.addWidget(self.start_retrain_btn)
         self.training_hint_lbl = label("이미지 0장  ·  라벨 0개", "muted")
         form.addWidget(self.training_hint_lbl)
+        form.addSpacing(5)
+        form.addWidget(self.start_auto_labeling_btn)
+        form.addWidget(self.generation_hint_lbl)
+        self.finish_labeling_btn = button("라벨링 종료")
+        self.finish_labeling_btn.setToolTip(
+            "현재 회차의 학습 완료 후 실행합니다. 확정 라벨을 유지하고 나머지를 자동 라벨링하며, 저장은 저장 버튼으로 합니다."
+        )
+        form.addWidget(self.finish_labeling_btn)
 
         (
             self.filter_frm,
@@ -427,12 +448,10 @@ class MainUI(QWidget):
         self.model_lbl = label("검출 모델")
         self.model_cmb = QComboBox()
         self.training_mode_cmb = QComboBox()
-        self.checkpoint_cmb = QComboBox()
         self.image_size_cmb = QComboBox()
         fields = (
             (self.model_lbl, self.model_cmb),
             (label("학습 모드"), self.training_mode_cmb),
-            (label("시작 가중치"), self.checkpoint_cmb),
             (label("입력 해상도"), self.image_size_cmb),
         )
         width = max(title.sizeHint().width() for title, _ in fields)
@@ -441,24 +460,18 @@ class MainUI(QWidget):
             combo.setAccessibleName(title.text())
             combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             row(form, title, combo).setStretch(1, 1)
-        self.model_path_lbl = label("모델 저장 경로", "muted")
+        self.model_path_lbl = label("작업 저장 경로", "muted")
         form.addWidget(self.model_path_lbl)
-        self.model_path_le = QLineEdit()
-        self.model_path_le.setAccessibleName("모델 저장 경로")
-        self.model_path_le.setPlaceholderText("저장 폴더 선택")
+        self.model_path_le = QLineEdit(readOnly=True)
+        self.model_path_le.setAccessibleName("작업 저장 경로")
         self.model_path_le.setToolTip(self.model_path_le.text())
         self.model_path_le.textChanged.connect(self.model_path_le.setToolTip)
-        self.browse_model_folder_btn = button("", icon="project")
-        self.browse_model_folder_btn.setFixedWidth(40)
-        self.browse_model_folder_btn.setToolTip("모델 저장 폴더 선택")
-        self.browse_model_folder_btn.setAccessibleName("모델 저장 폴더 선택")
-        self.browse_model_folder_btn.clicked.connect(self._choose_model_folder)
-        row(form, self.model_path_le, self.browse_model_folder_btn).setStretch(0, 1)
+        form.addWidget(self.model_path_le)
         stack.addStretch()
         self._build_auto_results(column)
 
     def _build_auto_results(self, column: QVBoxLayout) -> None:
-        """설정 영역의 스크롤과 독립적으로 결과를 왼쪽 하단에 고정합니다."""
+        """진행률·처리 이미지 수·후보 수·중지 버튼을 담은 결과 패널을 왼쪽 하단에 만듭니다."""
         self.auto_results_frm = QFrame()
         column.addWidget(self.auto_results_frm)
         results = QVBoxLayout(self.auto_results_frm)
@@ -485,14 +498,8 @@ class MainUI(QWidget):
         self.stop_autolabeling_btn.setToolTip("현재 이미지 또는 학습 배치 처리가 끝나면 중지합니다.")
         column.addWidget(self.stop_autolabeling_btn)
 
-    def _choose_model_folder(self) -> None:
-        folder = QFileDialog.getExistingDirectory(
-            self, "모델 저장 폴더 선택", self.model_path_le.text()
-        )
-        if folder:
-            self.model_path_le.setText(str(Path(folder)))
-
     def _build_explorer(self):
+        """클래스 선택, 폴더 경로, 검색·필터와 이미지별 라벨 표를 담은 오른쪽 패널을 만듭니다."""
         self.right_panel_wgt = QWidget()
         self.right_panel_wgt.setMinimumWidth(245)
         self.main_spl.addWidget(self.right_panel_wgt)

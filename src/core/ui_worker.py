@@ -12,6 +12,7 @@ class FolderWorker(QThread):
     progress = Signal(int)
 
     def __init__(self, image_dir: Path, label_dir: Path, images=None):
+        """검색할 이미지·라벨 폴더와 읽기 결과를 보관할 작업 스레드를 초기화합니다."""
         super().__init__()
         self.image_dir = image_dir
         self.label_dir = label_dir
@@ -21,6 +22,7 @@ class FolderWorker(QThread):
         self.error = ""
 
     def run(self):
+        """이미지 목록을 검색하고 대응하는 YOLO TXT를 읽어 images·paths·labels에 보관하며 진행률을 알립니다."""
         try:
             if not self.image_dir.is_dir():
                 raise ValueError(f"이미지 폴더를 찾을 수 없습니다. {self.image_dir}")

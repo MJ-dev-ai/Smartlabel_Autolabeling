@@ -1,33 +1,26 @@
 project: STL_Autolabeling
 
 # 클래스 ID는 0부터 연속으로 지정합니다.
-num_classes: 2
+num_classes: 3
 classes:
     0: Scratch
     1: Dent
+    2: Oil Stain
 
 # 콤보박스 표시 순서와 기본 선택값
 combos:
     model:
-        default: S
+        default: M
         options:
             S: RT-DETRv4-S
             M: RT-DETRv4-M
             L: RT-DETRv4-L
 
-    # Default는 공통 설정을 사용합니다.
-    # Fast=S, Accurate=L. 엔진 configs/fast.yml과 accurate.yml을 적용합니다.
+    # 학습 모드에 따라 검출 모델을 자동 설정합니다.
+    # Fast=S, Default=M, Accurate=L.
     training_mode:
         default: Default
         options: [Default, Fast, Accurate]
-
-    checkpoint:
-        default: pretrained
-        options:
-            pretrained: 사전 학습 모델
-            previous: 이전 학습 결과…
-            custom: 직접 선택…
-            scratch: 무작위 초기화
 
     image_size:
         default: 544

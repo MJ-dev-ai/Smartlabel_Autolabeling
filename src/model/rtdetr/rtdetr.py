@@ -24,17 +24,17 @@ from torchvision.transforms import functional as TF
 from config.config import RTDETR
 from src.core.dataset_bank import LabelingDataset
 from src.core.logger import logger
-from src.model.rtdetr.build_config import RTDETRConfig, _engine
+from src.model.rtdetr.build_config import RTDETRConfig, _import_engine_module
 
 
-def _config_values(value: Any) -> Any:
+def _serialize_config_value(value: Any) -> Any:
     """체크포인트에 저장할 설정을 weights_only로 읽을 수 있는 값으로 변환합니다."""
     if is_dataclass(value):
         value = asdict(value)
     if isinstance(value, dict):
-        return {key: _config_values(item) for key, item in value.items()}
+        return {key: _serialize_config_value(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
-        return [_config_values(item) for item in value]
+        return [_serialize_config_value(item) for item in value]
     return str(value) if isinstance(value, Path) else value
 
 
@@ -53,6 +53,7 @@ class RTDETRv4(nn.Module):
         self, config: RTDETRConfig | None = None,
         device: str | torch.device | None = None,
     ) -> None:
+        """RT-DETR 설정과 실행 장치를 정하고 검출 모델을 생성합니다. 학습 자원은 학습 시작 시 준비합니다."""
         super().__init__()
         self.train_dataset: LabelingDataset | None = None
         self.val_dataset: LabelingDataset | None = None
@@ -88,6 +89,7 @@ class RTDETRv4(nn.Module):
 
     @property
     def device(self) -> torch.device:
+        """검출 모델의 파라미터가 올라가 있는 장치를 반환합니다."""
         return next(self.model.parameters()).device
 
     def prepare_model(self) -> None:
@@ -95,7 +97,7 @@ class RTDETRv4(nn.Module):
         cfg = self.config
         torch.manual_seed(cfg.runtime.seed)
         options = deepcopy(cfg.student.backbone)
-        factory = getattr(_engine('backbone'), cfg.student.backbone_type)
+        factory = getattr(_import_engine_module('backbone'), cfg.student.backbone_type)
         pretrained = options.get('pretrained', False)
         if cfg.student.backbone_type == 'HGNetv2':
             options['pretrained'] = False
@@ -112,7 +114,7 @@ class RTDETRv4(nn.Module):
         encoder = asdict(cfg.student.encoder)
         if not cfg.common.use_teacher:
             encoder['distill_teacher_dim'] = 0
-        rtv4 = _engine('rtv4')
+        rtv4 = _import_engine_module('rtv4')
         self.model = rtv4.RTv4(
             backbone, rtv4.HybridEncoder(**encoder),
             rtv4.DFINETransformer(**asdict(cfg.student.decoder)),
@@ -137,20 +139,22 @@ class RTDETRv4(nn.Module):
         return self.model(x, targets=targets, teacher_encoder_output=teacher_encoder_output)
 
     def prepare_criterion(self) -> None:
+        """학습 설정에 맞는 박스 매칭·손실 계산 객체가 없으면 생성해 모델 장치에 올립니다."""
         if self.criterion is None:
             cfg = self.config
             options = asdict(cfg.criterion)
             if not cfg.common.use_teacher:
                 options['losses'] = [name for name in options['losses'] if name != 'distill']
                 options['distill_adaptive_params'] = None
-            rtv4 = _engine('rtv4')
+            rtv4 = _import_engine_module('rtv4')
             self.criterion = rtv4.RTv4Criterion(
                 matcher=rtv4.HungarianMatcher(**asdict(cfg.matcher)), **options,
             ).to(self.device)
 
     def prepare_postprocessor(self) -> None:
+        """검출 출력에서 박스·클래스·점수를 추출할 후처리 객체가 없으면 생성합니다."""
         if self.postprocessor is None:
-            self.postprocessor = _engine('rtv4').PostProcessor(
+            self.postprocessor = _import_engine_module('rtv4').PostProcessor(
                 **asdict(self.config.postprocessor)
             ).to(self.device)
 
@@ -166,12 +170,12 @@ class RTDETRv4(nn.Module):
         if getattr(self, name) is not None:
             return
         cfg = getattr(self.config, split)
-        transforms = _engine('data.transforms')
+        transforms = _import_engine_module('data.transforms')
         options = asdict(cfg.transforms)
         ops = []
         for spec in options.pop('ops'):
             ops.append(getattr(transforms, spec.pop('type'))(**spec))
-        data = _engine('data')
+        data = _import_engine_module('data')
         dataset.transforms = transforms.Compose(ops=ops, **options)
         if not len(dataset):
             raise ValueError(f'버전 {version}의 {split} 데이터가 비어 있습니다.')
@@ -236,7 +240,7 @@ class RTDETRv4(nn.Module):
         self.prepare_postprocessor()
         self.prepare_loader('val')
         if self.evaluator is None:
-            self.evaluator = _engine('data').CocoEvaluator(
+            self.evaluator = _import_engine_module('data').CocoEvaluator(
                 self.val_loader.dataset.build_coco(self.config.student.decoder.num_classes),
                 **asdict(self.config.evaluator),
             )
@@ -247,7 +251,7 @@ class RTDETRv4(nn.Module):
         previous_mode = self.training
         self.eval()
         try:
-            stats, _ = _engine('solver.det_engine').evaluate(
+            stats, _ = _import_engine_module('solver.det_engine').evaluate(
                 model, self.criterion, self.postprocessor, self.val_loader,
                 self.evaluator, self.device,
                 conf_threshold=self.config.runtime.conf_threshold,
@@ -264,11 +268,11 @@ class RTDETRv4(nn.Module):
         progress: Callable[[int, int], None] | None = None,
         should_stop: Callable[[], bool] | None = None,
     ) -> list[dict[str, Any]]:
-        """주기·마지막 epoch에 검증/저장하며 전체 epoch까지 학습합니다.
+        """등록된 학습 데이터로 RT-DETR을 학습하고 epoch별 학습·검증 결과를 반환합니다.
 
+        설정된 주기와 마지막 epoch에 검증 및 체크포인트 저장을 수행합니다.
         resume은 설정과 실제 데이터가 같은 체크포인트에만 허용합니다.
-        검증 중 취소는 재호출 시 검증을 이어가며, 배치 중 취소는 명시적 복원이 필요합니다.
-        """
+        검증 중 취소는 재호출 시 검증을 이어가며, 배치 중 취소는 명시적 복원이 필요합니다."""
         if should_stop is not None and should_stop():
             raise InterruptedError('학습이 취소되었습니다.')
         if self._interrupted and resume is None:
@@ -283,7 +287,7 @@ class RTDETRv4(nn.Module):
             modules = {'DINOv3TeacherModel': 'rtv4.dinov3_teacher',
                        'DINOv2TeacherModel': 'rtv4.dinov2_teacher'}
             name = cfg.common.teacher_type
-            self.teacher = getattr(_engine(modules[name]), name)(**cfg.teacher).to(self.device)
+            self.teacher = getattr(_import_engine_module(modules[name]), name)(**cfg.teacher).to(self.device)
             self.teacher.requires_grad_(False).eval()
         if self.optimizer is None:
             remaining = {name: p for name, p in self.model.named_parameters() if p.requires_grad}
@@ -305,11 +309,11 @@ class RTDETRv4(nn.Module):
             scheduler_options['warmup_iter'] = min(
                 cfg.scheduler.warmup_iter, max(0, total_steps // 20),
             )
-            self.scheduler = _engine('optim.lr_scheduler').FlatCosineLRScheduler(
+            self.scheduler = _import_engine_module('optim.lr_scheduler').FlatCosineLRScheduler(
                 self.optimizer, iter_per_epoch=len(self.train_loader), **scheduler_options,
             )
         if cfg.common.use_ema and self.ema is None:
-            self.ema = _engine('optim.ema').ModelEMA(self.model, **asdict(cfg.ema))
+            self.ema = _import_engine_module('optim.ema').ModelEMA(self.model, **asdict(cfg.ema))
         if cfg.amp.enabled and self.device.type == 'cuda' and self.scaler is None:
             self.scaler = torch.cuda.amp.GradScaler(**asdict(cfg.amp))
         if resume is not None:
@@ -333,7 +337,7 @@ class RTDETRv4(nn.Module):
                 if self.ema is not None:
                     self.ema.to(self.device)
                 try:
-                    stats, gradients = _engine('solver.det_engine').train_one_epoch(
+                    stats, gradients = _import_engine_module('solver.det_engine').train_one_epoch(
                         True, self.scheduler, self.model, self.criterion, self.train_loader,
                         self.optimizer, self.device, epoch, max_norm=cfg.runtime.clip_max_norm,
                         print_freq=cfg.runtime.print_freq, total_epochs=cfg.scheduler.total_epochs,
@@ -389,10 +393,10 @@ class RTDETRv4(nn.Module):
         self, dataset_version: int, train_dataset: LabelingDataset, val_dataset: LabelingDataset,
         *, output_dir: Path | None = None,
     ) -> None:
-        """Student·Teacher를 유지하고 새 회차의 데이터와 버전을 설정합니다.
+        """새 회차의 학습·검증 데이터와 버전을 등록하고 optimizer·로더·학습 이력을 초기화합니다.
 
-        output_dir 미지정 시 파일을 저장하지 않습니다. 구조 변경에는 새 모델이 필요합니다.
-        """
+        모델과 Teacher는 유지합니다. output_dir 미지정 시 파일을 저장하지 않으며,
+        모델 구조를 바꾸려면 새 인스턴스가 필요합니다."""
         if type(dataset_version) is not int or dataset_version < 0:
             raise ValueError('데이터 버전은 0 이상의 정수여야 합니다.')
         self.train_dataset = train_dataset
@@ -489,7 +493,7 @@ class RTDETRv4(nn.Module):
         """모델 구성·가중치·학습 상태·난수 상태를 저장합니다. Teacher 가중치는 제외합니다."""
         if self._interrupted or self._pending_validation is not None:
             raise RuntimeError('미완료 학습 상태는 체크포인트로 저장할 수 없습니다.')
-        config = {key: _config_values(value) for key, value in vars(self.config).items()}
+        config = {key: _serialize_config_value(value) for key, value in vars(self.config).items()}
         numpy_state = np.random.get_state()
         state = dict(
             config=config, model=self.model.state_dict(),
@@ -520,7 +524,7 @@ class RTDETRv4(nn.Module):
             raise RuntimeError('이어 학습은 fit(resume=path)로 실행하세요.')
         self._inference_weights = None
         state = torch.load(path, map_location='cpu', weights_only=True)
-        current = {key: _config_values(value) for key, value in vars(self.config).items()}
+        current = {key: _serialize_config_value(value) for key, value in vars(self.config).items()}
         if state['config'] != current or state['batches'] != len(self.train_loader):
             raise ValueError('이어 학습의 설정과 배치 수는 저장된 값과 같아야 합니다.')
         if state.get('data_signature') != self._data_signature(refresh=True):

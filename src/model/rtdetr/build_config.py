@@ -57,8 +57,8 @@ import yaml
 from config.config import RTDETR
 
 
-def _engine(module: str) -> ModuleType:
-    """GUI에서 Torch 없이 설정을 읽을 수 있도록 객체 생성 시 엔진을 로드합니다."""
+def _import_engine_module(module: str) -> ModuleType:
+    """요청한 RT-DETR 엔진 모듈을 가져옵니다. 설정 파일을 읽을 때는 엔진을 로드하지 않습니다."""
     return import_module(f"externals.RT-DETRv4.engine.{module}")
 
 
@@ -295,7 +295,7 @@ class RTDETRConfig:
         return cfg
 
     def build_fast_config(self, path: Path | None = None) -> RTDETRConfig:
-        """Default를 구성하고 Fast YAML의 모델 설정만 변경합니다."""
+        """현재 Config에 기본 설정을 채운 뒤 Fast YAML의 모델 구조를 적용하고 자신을 반환합니다."""
         self.build_default_config(path)
         with (RTDETR / "configs/fast.yml").open(encoding="utf-8") as file:
             cfg = yaml.safe_load(file)
@@ -306,7 +306,7 @@ class RTDETRConfig:
         return self
 
     def build_accurate_config(self, path: Path | None = None) -> RTDETRConfig:
-        """Default를 구성하고 Accurate YAML의 모델·증류 설정만 변경합니다."""
+        """현재 Config에 기본 설정을 채운 뒤 Accurate YAML의 모델·증류 설정을 적용하고 자신을 반환합니다."""
         self.build_default_config(path)
         with (RTDETR / "configs/accurate.yml").open(encoding="utf-8") as file:
             cfg = yaml.safe_load(file)
@@ -322,7 +322,7 @@ class RTDETRConfig:
         return self
 
     def build_default_config(self, path: Path | None = None) -> RTDETRConfig:
-        """기본 YAML 전체를 읽어 Config를 생성합니다. path는 기본값에 추가할 설정입니다."""
+        """기본 YAML과 추가 설정 파일을 읽어 현재 Config의 항목을 채우고 자신을 반환합니다."""
         cfg = {}
         files = [RTDETR / "configs/defaults.yml"]
         if path is not None:

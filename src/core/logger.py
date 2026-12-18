@@ -21,6 +21,7 @@ from config.config import LOGS
 
 class Logger(logging.Logger):
     def __init__(self, name: str = "smartLabel"):
+        """오늘 날짜의 로그 폴더를 만들고 일반 로그와 경고·오류 로그용 파일 핸들러를 등록합니다."""
         super().__init__(name, logging.INFO)
         self.propagate = False
         KST = timezone(timedelta(hours=9)) # 한국시간

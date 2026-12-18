@@ -10,14 +10,14 @@ from PIL import Image
 from torch.utils.data import Dataset
 from torchvision import tv_tensors
 
-from src.core.label_io import Label, normalize_label
+from src.core.label_io import Label, validate_label
 
 
 class LabelingDataset(Dataset):
     def __init__(
         self, image_paths: list[Path], labels: dict[Path, list[Label]], transforms=None,
     ):
-        """라벨을 한 번 검증·정규화하고 이미지 크기와 내용 식별값을 고정합니다."""
+        """픽셀 라벨을 검증·복사하고 이미지 크기와 데이터 내용의 해시를 저장합니다."""
         super().__init__()
         self.image_paths = image_paths.copy()
         self.labels = {}
@@ -26,14 +26,14 @@ class LabelingDataset(Dataset):
             with Image.open(path) as image:
                 width, height = image.size
             self.image_sizes[path] = (width, height)
-            self.labels[path] = [normalize_label(label, width, height)
+            self.labels[path] = [validate_label(label, width, height)
                                  for label in labels.get(path, [])]
         self.transforms = transforms
         self._epoch = 0
         self.signature = self.fingerprint()
 
     def fingerprint(self) -> str:
-        """이미지 내용·경로·라벨의 식별값을 계산합니다."""
+        """이미지 파일 내용·경로·라벨을 해시해 데이터셋 변경을 비교할 식별값을 반환합니다."""
         # 파일 내용까지 확인하여 같은 버전 번호의 다른 Bank로 재개하지 못하게 합니다.
         digest = sha256()
         for path in self.image_paths:
@@ -48,16 +48,18 @@ class LabelingDataset(Dataset):
         return digest.hexdigest()
 
     def __len__(self):
+        """데이터셋에 포함된 이미지 수를 반환합니다."""
         return len(self.image_paths)
 
     def __getitem__(self, index):
+        """지정한 이미지와 정답 박스에 학습·검증 변환을 적용해 반환합니다."""
         image, target = self.load_item(index)
         if self.transforms is not None:
             image, target, _ = self.transforms(image, target, self)
         return image, target
 
     def load_item(self, index: int):
-        """PIL RGB와 XYXY 픽셀 박스를 반환합니다. Mosaic도 같은 입력을 사용합니다."""
+        """지정한 이미지를 PIL RGB로 읽고 픽셀 XYXY 박스·클래스·이미지 크기를 담은 정답 딕셔너리와 함께 반환합니다."""
         path = self.image_paths[index]
         with Image.open(path) as source:
             image = source.convert('RGB')
@@ -83,7 +85,7 @@ class LabelingDataset(Dataset):
         return image, target
 
     def build_coco(self, num_classes: int) -> COCO:
-        """JSON 파일 없이 현재 Dataset의 검증 정답을 메모리에 구성합니다."""
+        """데이터셋의 이미지 정보와 정답 라벨을 COCO 평가 객체로 만들어 반환합니다."""
         images, annotations = [], []
         for index, path in enumerate(self.image_paths):
             width, height = self.image_sizes[path]
@@ -100,10 +102,12 @@ class LabelingDataset(Dataset):
         return coco
 
     def set_epoch(self, epoch: int):
+        """데이터 변환에서 참조할 현재 학습 epoch를 저장합니다."""
         self._epoch = epoch
 
     @property
     def epoch(self):
+        """데이터 변환에서 사용하는 현재 학습 epoch를 반환합니다."""
         return self._epoch
 
 
@@ -122,6 +126,7 @@ class DatasetVersion:
 
 class DatasetBank:
     def __init__(self, image_paths: list[Path], labels: dict[Path, list[Label]]):
+        """이미지별 라벨 레코드와 초기 V0 분할을 만듭니다. 빈 라벨이 전달된 이미지는 정상으로 등록합니다."""
         self.current_version = 0
         self._train: set[int] = set()
         self._val: set[int] = set()
@@ -142,10 +147,6 @@ class DatasetBank:
             if image_labels or is_normal:
                 self.versions[0].train_indices.append(idx)
 
-    def update_record(self, image_idx: int, record: ImageRecord) -> None:
-        """현재 검수 이미지의 승인 또는 철회를 반영하고 분할은 유지합니다."""
-        self.records[image_idx] = record
-
     def restore_split(self, version: int, train: list[str], val: list[str]) -> None:
         """이전 실행의 분할을 파일 경로로 복원하고 현재 라벨을 사용합니다."""
         if self.current_version or type(version) is not int or version < 0:
@@ -160,6 +161,7 @@ class DatasetBank:
         self.versions[version] = DatasetVersion(sorted(self._train), sorted(self._val))
 
     def split_paths(self) -> dict[str, list[str]]:
+        """현재 학습·검증 분할의 이미지 경로를 문자열 목록으로 반환합니다."""
         return {
             "train": [str(self.records[i].image_path.resolve()) for i in sorted(self._train)],
             "val": [str(self.records[i].image_path.resolve()) for i in sorted(self._val)],
