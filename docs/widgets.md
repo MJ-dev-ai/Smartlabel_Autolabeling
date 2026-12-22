@@ -154,6 +154,13 @@ App은 실행 시점에 화면 값을 복사해 [AutolabelPipeline과 RTDETRv4](
 | `self.labeling_body_wgt` | `labelingBodyWgt` | `QWidget` | 라벨링 설정 본문 |
 | `self.class_cmb` | `classCmb` | `QComboBox` | 새 박스에 사용할 클래스 선택 |
 | `self.class_info_lbl` | `classInfoLbl` | `QLabel` | 클래스 수와 이름 요약 |
+| `self.cnr_filter_frm` | `cnrFilterFrm` | `QFrame` | CNR 필터 UI 영역 |
+| `self.toggle_cnr_filter_btn` | `toggleCnrFilterBtn` | `QPushButton` | CNR 필터 영역 접기와 펼치기 |
+| `self.cnr_filter_body_wgt` | `cnrFilterBodyWgt` | `QWidget` | CNR 필터 옵션 본문 |
+| `self.cnr_filter_chk` | `cnrFilterChk` | `QCheckBox` | CNR 필터 사용 표시 |
+| `self.cnr_mode_cmb` | `cnrModeCmb` | `QComboBox` | 픽셀 컬러맵 또는 이상 픽셀 표시 방식 |
+| `self.cnr_sensitivity_spin` | `cnrSensitivitySpin` | `QDoubleSpinBox` | CNR 민감도 입력 |
+| `self.cnr_margin_spin` | `cnrMarginSpin` | `QDoubleSpinBox` | 배경 링 두께 입력 |
 | `self.explorer_frm` | `explorerFrm` | `QFrame` | 파일 탐색기 영역 |
 | `self.toggle_explorer_btn` | `toggleExplorerBtn` | `QPushButton` | 파일 탐색기 접기와 펼치기 |
 | `self.explorer_body_wgt` | `explorerBodyWgt` | `QWidget` | 파일 탐색기 본문 |
@@ -166,8 +173,10 @@ App은 실행 시점에 화면 값을 복사해 [AutolabelPipeline과 RTDETRv4](
 | `self.files_tv` | `filesTv` | `QTableView` | 이미지별 라벨 현황 표 |
 | `self.file_totals_lbl` | `fileTotalsLbl` | `QLabel` | 표시 이미지 수와 전체 라벨 수 요약 |
 | `self.rescan_files_btn` | `rescanFilesBtn` | `QPushButton` | 파일 재검색 |
+| `self.export_format_cmb` | `exportFormatCmb` | `QComboBox` | 라벨 로드·내보내기 형식 선택 |
+| `self.export_btn` | `exportBtn` | `QPushButton` | 선택 형식으로 라벨 내보내기 |
 
-이미지 폴더는 선택 폴더부터 하위 2단계까지 탐색합니다. 파일 목록에는 상대경로를 표시하며 라벨도 같은 상대경로의 `.txt`와 연결합니다.
+이미지 폴더는 선택 폴더부터 하위 2단계까지 탐색합니다. YOLO/VOC는 이미지와 같은 상대경로의 TXT/XML 라벨을 연결하고, COCO/MOT는 선택한 단일 JSON/TXT 파일을 전체 이미지에 분배합니다. 모든 형식은 UI에 동일한 픽셀 XYWH 라벨 구조로 전달하며, `track_ids`는 MOT 로드 결과에만 존재합니다.
 
 ## 검수 완료 신호와 기록
 
