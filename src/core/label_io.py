@@ -1,14 +1,218 @@
 """원본 이미지 픽셀 좌표와 YOLO 검출 라벨 간 변환."""
 
 import csv
+import json
+import xml.etree.ElementTree as ET
 from math import isfinite
 from pathlib import Path
+from datetime import datetime
 
 from PySide6.QtCore import QIODevice, QSaveFile
 from PySide6.QtGui import QImageReader
 
 
 Label = tuple[int, int, tuple[float, float, float, float]]
+
+def export_yolo(
+    export_folder: Path | str,
+    image_root: Path,
+    image_paths: list[Path],
+    labels: dict[Path, list[Label]],
+) -> None:
+    """이미지별 라벨을 YOLO TXT 형식으로 내보냅니다."""
+    export_folder = Path(export_folder)
+    image_root = Path(image_root).resolve()
+
+    for image_path in image_paths:
+        image_path = Path(image_path)
+        width, height, _ = image_size(image_path)
+        output_file = (
+            export_folder
+            / image_path.resolve().relative_to(image_root).with_suffix(".txt")
+        )
+        output_file.parent.mkdir(parents=True, exist_ok=True)
+
+        rows = []
+        for _, class_id, (x, y, box_width, box_height) in labels.get(image_path, []):
+            cx = (x + box_width / 2) / width
+            cy = (y + box_height / 2) / height
+            w = box_width / width
+            h = box_height / height
+            rows.append(f"{class_id} {cx:.10f} {cy:.10f} {w:.10f} {h:.10f}")
+
+        output_file.write_text(
+            "\n".join(rows) + ("\n" if rows else ""),
+            encoding="utf-8",
+        )
+
+def export_pascal_voc(
+    export_folder: Path | str,
+    image_root: Path,
+    image_paths: list[Path],
+    labels: dict[Path, list[Label]],
+    class_names: list[str],
+) -> None:
+    """이미지별 라벨을 Pascal VOC XML 형식으로 내보냅니다."""
+    export_folder = Path(export_folder)
+    image_root = Path(image_root).resolve()
+
+    for image_path in image_paths:
+        image_path = Path(image_path)
+        width, height, depth = image_size(image_path)
+        output_file = export_folder / image_path.resolve().relative_to(image_root).with_suffix(".xml")
+        output_file.parent.mkdir(parents=True, exist_ok=True)
+
+        root = ET.Element("annotation")
+        ET.SubElement(root, "folder").text = image_path.parent.name
+        ET.SubElement(root, "filename").text = image_path.name
+        ET.SubElement(root, "path").text = str(image_path)
+
+        source = ET.SubElement(root, "source")
+        ET.SubElement(source, "database").text = "Unknown"
+
+        size = ET.SubElement(root, "size")
+        ET.SubElement(size, "width").text = str(width)
+        ET.SubElement(size, "height").text = str(height)
+        ET.SubElement(size, "depth").text = str(depth)
+        ET.SubElement(root, "segmented").text = "0"
+
+        for _, class_id, (x, y, box_width, box_height) in labels.get(image_path, []):
+            obj = ET.SubElement(root, "object")
+            class_name = class_names[class_id] if 0 <= class_id < len(class_names) else str(class_id)
+            ET.SubElement(obj, "name").text = class_name
+            ET.SubElement(obj, "pose").text = "Unspecified"
+            ET.SubElement(obj, "truncated").text = "0"
+            ET.SubElement(obj, "difficult").text = "0"
+
+            bbox = ET.SubElement(obj, "bndbox")
+            ET.SubElement(bbox, "xmin").text = str(round(x))
+            ET.SubElement(bbox, "ymin").text = str(round(y))
+            ET.SubElement(bbox, "xmax").text = str(round(x + box_width))
+            ET.SubElement(bbox, "ymax").text = str(round(y + box_height))
+
+        ET.indent(root, space="    ")
+        ET.ElementTree(root).write(
+            output_file,
+            encoding="utf-8",
+            xml_declaration=True,
+        )
+
+def export_coco_json(
+    export_folder: str | Path,
+    image_root: Path,
+    image_paths: list[Path],
+    labels: dict[Path, list[Label]],
+    class_names: list[str],
+    dataset_version: int,
+) -> None:
+    """전체 이미지와 라벨을 하나의 COCO annotations.json으로 내보냅니다."""
+    export_folder = Path(export_folder)
+    export_folder.mkdir(parents=True, exist_ok=True)
+    image_root = Path(image_root).resolve()
+
+    result = {
+        "info": {
+            "description": "SmartLabel COCO Dataset",
+            "version": f"V{dataset_version}.0",
+            "year": datetime.now().year,
+            "contributor": "SmartLabel",
+            "date_created": datetime.now().isoformat(),
+        },
+        "licenses": [{"id": 1, "name": "Unknown", "url": ""}],
+        "images": [],
+        "annotations": [],
+        "categories": [
+            {"id": idx + 1, "name": name, "supercategory": "defect"}
+            for idx, name in enumerate(class_names)
+        ],
+    }
+
+    output_file = export_folder / "annotations.json"
+    annotation_id = 1
+    for image_idx, image_path in enumerate(image_paths):
+        image_path = Path(image_path)
+        width, height, _ = image_size(image_path)
+        relative_path = image_path.resolve().relative_to(image_root).as_posix()
+        result["images"].append({
+            "id": image_idx + 1,
+            "file_name": relative_path,
+            "width": width,
+            "height": height,
+            "license": 1,
+            "flickr_url": "",
+            "coco_url": "",
+            "date_captured": datetime.now().isoformat(),
+        })
+
+        for _, class_id, (x, y, w, h) in labels.get(image_path, []):
+            result["annotations"].append({
+                "id": annotation_id,
+                "image_id": image_idx + 1,
+                "category_id": class_id + 1,
+                "bbox": [float(x), float(y), float(w), float(h)],
+                "area": float(w * h),
+                "segmentation": [[
+                    float(x), float(y),
+                    float(x + w), float(y),
+                    float(x + w), float(y + h),
+                    float(x), float(y + h),
+                ]],
+                "iscrowd": 0,
+            })
+
+            annotation_id += 1
+
+    with output_file.open("w", encoding="utf-8") as f:
+        json.dump(result, f, ensure_ascii=False, indent=2)
+
+
+def export_mot(
+    export_folder: str | Path,
+    image_paths: list[Path],
+    labels: dict[Path, list[Label]],
+    track_ids: dict[Path, dict[int, int]],
+) -> None:
+    """이미지별 라벨을 MOT Challenge det.txt 형식으로 내보냅니다.
+
+    입력 파일에 저장된 track_id를 우선 사용하고, 없는 라벨에는 전역으로
+    사용되지 않은 새 ID를 발급해 track_ids에 누적합니다.
+    """
+    export_folder = Path(export_folder)
+    export_folder.mkdir(parents=True, exist_ok=True)
+    output_file = export_folder / "det.txt"
+
+    used_ids = {
+        track_id
+        for image_track_ids in track_ids.values()
+        for track_id in image_track_ids.values()
+    }
+    next_track_id = max(used_ids, default=-1) + 1
+    rows = []
+
+    for frame_number, image_path in enumerate(image_paths, start=1):
+        image_path = Path(image_path)
+        width, height, _ = image_size(image_path)
+        image_track_ids = track_ids.setdefault(image_path, {})
+
+        for label_id, _, (x, y, box_width, box_height) in labels.get(image_path, []):
+            track_id = image_track_ids.get(label_id)
+            if track_id is None:
+                while next_track_id in used_ids:
+                    next_track_id += 1
+                track_id = next_track_id
+                image_track_ids[label_id] = track_id
+                used_ids.add(track_id)
+                next_track_id += 1
+
+            rows.append(
+                f"{frame_number},{track_id},{x:.2f},{y:.2f},"
+                f"{box_width:.2f},{box_height:.2f},1.0,-1,-1,-1"
+            )
+
+    output_file.write_text(
+        "\n".join(rows) + ("\n" if rows else ""),
+        encoding="utf-8",
+    )
 
 
 def create_review_csv(path: Path, image_root: Path, image_paths: list[Path]) -> None:
@@ -69,38 +273,179 @@ def validate_label(label: Label, width: int, height: int) -> Label:
     return label_id, class_id, (left, top, right - left, bottom - top)
 
 
-def image_size(path: Path) -> tuple[int, int]:
-    """이미지 헤더에서 픽셀 너비와 높이를 읽어 반환합니다. 읽지 못하면 오류를 발생시킵니다."""
-    size = QImageReader(str(path)).size()
-    if size.isEmpty():
+def image_size(path: Path) -> tuple[int, int, int]:
+    """이미지의 픽셀 너비·높이·채널 수를 읽어 반환합니다."""
+    image = QImageReader(str(path)).read()
+    if image.isNull():
         raise ValueError(f"이미지 크기를 읽을 수 없습니다. {path.name}")
-    return size.width(), size.height()
+    depth = 1 if image.isGrayscale() else 3
+    return image.width(), image.height(), depth
 
 
-def load_labels(image_path: Path, label_path: Path) -> list[Label]:
-    """YOLO TXT의 정규화 좌표를 픽셀 XYWH로 변환하고 검증한 라벨 목록을 반환합니다."""
-    width, height = image_size(image_path)
-    labels = []
-    with label_path.open(encoding="utf-8-sig") as file:
-        for number, line in enumerate(file, 1):
+def _load_yolo_labels(
+    image_paths: list[Path],
+    label_source: Path,
+    image_root: Path,
+) -> tuple[dict[Path, list[Label]], dict[Path, Path], None]:
+    """이미지 목록 전체의 YOLO TXT를 읽어 공통 구조로 반환합니다."""
+    result, paths = {}, {}
+    for image_path in image_paths:
+        label_path = label_source / image_path.resolve().relative_to(image_root.resolve()).with_suffix(".txt")
+        if not label_path.is_file():
+            continue
+        width, height, _ = image_size(image_path)
+        labels = []
+        with label_path.open(encoding="utf-8-sig") as file:
+            for number, line in enumerate(file, 1):
+                if not line.strip():
+                    continue
+                try:
+                    values = line.split()
+                    if len(values) == 5:
+                        cls, cx, cy, w, h = values
+                    elif len(values) in (6, 7):
+                        _, cls, cx, cy, w, h = values[:6]
+                    else:
+                        raise ValueError("열 개수가 올바르지 않습니다.")
+                    cls = int(cls)
+                    cx, cy, w, h = map(float, (cx, cy, w, h))
+                    bbox = ((cx - w / 2) * width, (cy - h / 2) * height, w * width, h * height)
+                    label = validate_label((len(labels), cls, bbox), width, height)
+                except ValueError as exc:
+                    raise ValueError(f"{label_path.name} {number}행의 YOLO 라벨을 확인하세요.") from exc
+                labels.append(label)
+        result[image_path] = labels
+        paths[image_path] = label_path
+    return result, paths, None
+
+
+def _load_pascal_voc_labels(
+    image_paths: list[Path],
+    label_source: Path,
+    image_root: Path,
+    class_names: list[str],
+) -> tuple[dict[Path, list[Label]], dict[Path, Path], None]:
+    """이미지 목록 전체의 Pascal VOC XML을 읽어 공통 구조로 반환합니다."""
+    result, paths = {}, {}
+    for image_path in image_paths:
+        label_path = label_source / image_path.resolve().relative_to(image_root.resolve()).with_suffix(".xml")
+        if not label_path.is_file():
+            continue
+        width, height, _ = image_size(image_path)
+        labels = []
+        for obj in ET.parse(label_path).getroot().findall("object"):
+            name = (obj.findtext("name") or "").strip()
+            try:
+                class_id = class_names.index(name)
+            except ValueError:
+                class_id = int(name)
+            bbox = obj.find("bndbox")
+            if bbox is None:
+                continue
+            x = float(bbox.findtext("xmin", "0"))
+            y = float(bbox.findtext("ymin", "0"))
+            right = float(bbox.findtext("xmax", "0"))
+            bottom = float(bbox.findtext("ymax", "0"))
+            label = validate_label((len(labels), class_id, (x, y, right - x, bottom - y)), width, height)
+            labels.append(label)
+        result[image_path] = labels
+        paths[image_path] = label_path
+    return result, paths, None
+
+
+def _load_coco_labels(
+    image_paths: list[Path],
+    label_source: Path,
+    image_root: Path,
+    class_names: list[str],
+) -> tuple[dict[Path, list[Label]], dict[Path, Path], None]:
+    """COCO JSON 전체를 한 번 읽어 이미지별 공통 구조로 분배합니다."""
+    data = json.loads(label_source.read_text(encoding="utf-8"))
+    image_by_name = {item.get("file_name", ""): item for item in data.get("images", [])}
+    categories = {item["id"]: item.get("name", "") for item in data.get("categories", [])}
+    result, paths = {}, {}
+    for image_path in image_paths:
+        relative_name = image_path.resolve().relative_to(image_root.resolve()).as_posix()
+        image_info = image_by_name.get(relative_name) or image_by_name.get(image_path.name)
+        if image_info is None:
+            continue
+        width, height, _ = image_size(image_path)
+        labels = []
+        for annotation in data.get("annotations", []):
+            if annotation.get("image_id") != image_info.get("id"):
+                continue
+            x, y, box_width, box_height = map(float, annotation["bbox"][:4])
+            category_id = int(annotation.get("category_id", 1))
+            name = categories.get(category_id, "")
+            class_id = class_names.index(name) if name in class_names else category_id - 1
+            label = validate_label((len(labels), class_id, (x, y, box_width, box_height)), width, height)
+            labels.append(label)
+        result[image_path] = labels
+        paths[image_path] = label_source
+    return result, paths, None
+
+
+def _load_mot_labels(
+    image_paths: list[Path],
+    label_source: Path,
+) -> tuple[dict[Path, list[Label]], dict[Path, Path], dict[Path, dict[int, int]]]:
+    """MOT TXT 전체를 한 번 읽어 프레임별 공통 구조로 분배합니다."""
+    frame_rows: dict[int, list[tuple[int, float, float, float, float]]] = {}
+    with label_source.open(encoding="utf-8-sig") as file:
+        for line in file:
             if not line.strip():
                 continue
-            try:
-                cls, cx, cy, w, h = line.split()
-                cls = int(cls)
-                cx, cy, w, h = map(float, (cx, cy, w, h))
-                left, top = cx - w / 2, cy - h / 2
-                bbox = (left * width, top * height, w * width, h * height)
-                label = validate_label((len(labels), cls, bbox), width, height)
-            except ValueError as exc:
-                raise ValueError(f"{label_path.name} {number}행의 YOLO 라벨을 확인하세요.") from exc
+            values = line.strip().split(",")
+            if len(values) >= 6:
+                frame = int(values[0])
+                frame_rows.setdefault(frame, []).append((int(values[1]), *map(float, values[2:6])))
+
+    result, paths, track_ids = {}, {}, {}
+    for frame_number, image_path in enumerate(image_paths, start=1):
+        rows = frame_rows.get(frame_number, [])
+        if not rows:
+            continue
+        width, height, _ = image_size(image_path)
+        labels, image_track_ids = [], {}
+        for track_id, x, y, box_width, box_height in rows:
+            label = validate_label((len(labels), 0, (x, y, box_width, box_height)), width, height)
             labels.append(label)
-    return labels
+            image_track_ids[label[0]] = track_id
+        result[image_path] = labels
+        paths[image_path] = label_source
+        track_ids[image_path] = image_track_ids
+    return result, paths, track_ids
+
+
+def load_labels(
+    image_paths: list[Path],
+    label_source: Path,
+    label_format: str = "YOLO (TXT)",
+    image_root: Path | None = None,
+    class_names: list[str] | None = None,
+) -> tuple[
+    dict[Path, list[Label]],
+    dict[Path, Path],
+    dict[Path, dict[int, int]] | None,
+]:
+    """전체 이미지 목록을 선택한 형식으로 일괄 로드해 공통 구조로 반환합니다."""
+    class_names = class_names or []
+    image_root = image_root or Path.cwd()
+    normalized = label_format.casefold()
+    if "yolo" in normalized:
+        return _load_yolo_labels(image_paths, label_source, image_root)
+    if "pascal" in normalized or "voc" in normalized:
+        return _load_pascal_voc_labels(image_paths, label_source, image_root, class_names)
+    if "coco" in normalized:
+        return _load_coco_labels(image_paths, label_source, image_root, class_names)
+    if "mot" in normalized:
+        return _load_mot_labels(image_paths, label_source)
+    raise ValueError(f"지원하지 않는 라벨 형식입니다: {label_format}")
 
 
 def save_labels(image_path: Path, label_path: Path, labels: list[Label]) -> None:
     """픽셀 XYWH 라벨을 검증해 YOLO TXT로 저장합니다. 빈 목록이면 빈 TXT를 저장합니다."""
-    width, height = image_size(image_path)
+    width, height, _ = image_size(image_path)
     lines = []
     for label in labels:
         _, cls, (x, y, w, h) = validate_label(label, width, height)

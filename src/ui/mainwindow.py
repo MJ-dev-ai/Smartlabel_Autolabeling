@@ -11,7 +11,7 @@ from math import ceil, isclose
 from pathlib import Path
 
 import yaml
-from PySide6.QtCore import QEvent, QSignalBlocker, Qt, Signal, Slot
+from PySide6.QtCore import QEvent, QSignalBlocker, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QAction, QKeyEvent, QKeySequence, QStandardItem
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QMessageBox, QProgressDialog, QWidget,
@@ -19,7 +19,14 @@ from PySide6.QtWidgets import (
 
 from config import config
 from src.core.autolabel_pipeline import AutolabelSequence, Prediction
-from src.core.label_io import Label, save_labels
+from src.core.label_io import (
+    Label,
+    export_coco_json,
+    export_mot,
+    export_pascal_voc,
+    export_yolo,
+    save_labels,
+)
 from src.core.logger import logger
 from src.core.ui_worker import FolderWorker
 from src.model.rtdetr.build_config import RTDETRConfig
@@ -50,6 +57,7 @@ class MainWindow(MainUI):
         self.image_paths: list[Path] = []
         self.label_paths: dict[Path, Path] = {}
         self.labels: dict[Path, list[Label]] = {}
+        self.track_ids: dict[Path, dict[int, int]] = {}
         self.current_image_index = -1
         self.modified_images: set[Path] = set()
         self.auto_labeled_images: set[Path] = set()
@@ -74,6 +82,11 @@ class MainWindow(MainUI):
         self.trained_model_path: Path | None = None
         self.project_path: Path | None = None
         self.available_steps: frozenset[AutolabelSequence] = frozenset()
+        self._class_key_buffer = ""
+        self._class_key_timer = QTimer(self)
+        self._class_key_timer.setSingleShot(True)
+        self._class_key_timer.setInterval(400)
+        self._class_key_timer.timeout.connect(self._commit_class_key_buffer)
 
         self.file_filter_cmb.addItem("정상 (빈 TXT)")
         self.connect_ui()
@@ -120,8 +133,10 @@ class MainWindow(MainUI):
         self.files_tv.clicked.connect(lambda index: self.show_image(index.row()))
         self.files_tv.activated.connect(lambda index: self.show_image(index.row()))
         self.files_tv.installEventFilter(self)
+        self.image_canvas.installEventFilter(self)
         self.file_search_le.textChanged.connect(self.filter_files)
         self.file_filter_cmb.currentIndexChanged.connect(self.filter_files)
+        self.export_btn.clicked.connect(self.export_labels)
 
         self.save_labels_btn.setShortcut("Ctrl+S")
         self.save_as_btn.setShortcut("Ctrl+Shift+S")
@@ -419,6 +434,14 @@ class MainWindow(MainUI):
 
     def eventFilter(self, watched, event):
         """파일 목록에 포커스가 있어도 이미지·라벨 탐색과 편집 단축키를 처리합니다."""
+        if (watched in (self.files_tv, self.image_canvas)
+                and event.type() == QEvent.Type.KeyPress
+                and event.modifiers() == Qt.KeyboardModifier.NoModifier
+                and Qt.Key.Key_0 <= event.key() <= Qt.Key.Key_9):
+            self._handle_class_digit(event.key() - Qt.Key.Key_0)
+            event.accept()
+            return True
+
         if (watched is self.files_tv and event.type() == QEvent.Type.KeyPress
                 and event.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ControlModifier)):
             if ((event.modifiers() == Qt.KeyboardModifier.NoModifier
@@ -429,10 +452,50 @@ class MainWindow(MainUI):
                 return True
         return super().eventFilter(watched, event)
 
+    def _handle_class_digit(self, digit: int) -> None:
+        """숫자 키를 한 자리 또는 두 자리 클래스 ID로 조합합니다."""
+        max_class_id = min(30, self.class_cmb.count() - 1)
+        if max_class_id < 0:
+            return
+
+        if self._class_key_buffer:
+            candidate = int(self._class_key_buffer + str(digit))
+            previous = int(self._class_key_buffer)
+            self._class_key_buffer = ""
+            self._class_key_timer.stop()
+
+            if candidate <= max_class_id:
+                self.image_canvas.change_selected_label_classes(candidate)
+            elif previous <= max_class_id:
+                self.image_canvas.change_selected_label_classes(previous)
+            return
+
+        can_start_two_digit = any(
+            10 <= class_id <= max_class_id
+            and str(class_id).startswith(str(digit))
+            for class_id in range(10, max_class_id + 1)
+        )
+        if can_start_two_digit:
+            self._class_key_buffer = str(digit)
+            self._class_key_timer.start()
+        elif digit <= max_class_id:
+            self.image_canvas.change_selected_label_classes(digit)
+
+    def _commit_class_key_buffer(self) -> None:
+        """두 번째 숫자가 없으면 대기 중인 한 자리 클래스 ID를 적용합니다."""
+        if not self._class_key_buffer:
+            return
+
+        class_id = int(self._class_key_buffer)
+        self._class_key_buffer = ""
+        self._class_key_timer.stop()
+        if 0 <= class_id < self.class_cmb.count():
+            self.image_canvas.change_selected_label_classes(class_id)
+
     def keyPressEvent(self, event: QKeyEvent) -> None:
         """이미지·라벨 탐색과 기본 클래스 변경을 처리하고 박스 편집 키는 캔버스에 전달합니다."""
         canvas = self.image_canvas
-        if (canvas.isEnabled() and canvas.state in (InteractionState.IDLE, InteractionState.SELECTED)
+        if (canvas.isEnabled() and canvas.state in (InteractionState.IDLE, InteractionState.LABEL_SELECTED)
                 and event.modifiers() == Qt.KeyboardModifier.ControlModifier
                 and Qt.Key.Key_1 <= event.key() <= Qt.Key.Key_9):
             class_id = (event.key() - Qt.Key.Key_1) % 10
@@ -442,7 +505,7 @@ class MainWindow(MainUI):
             return
         if event.modifiers() == Qt.KeyboardModifier.NoModifier:
             if event.key() in (Qt.Key.Key_A, Qt.Key.Key_D, Qt.Key.Key_Home, Qt.Key.Key_End):
-                if (canvas.isEnabled() and canvas.state in (InteractionState.IDLE, InteractionState.SELECTED)
+                if (canvas.isEnabled() and canvas.state in (InteractionState.IDLE, InteractionState.LABEL_SELECTED)
                         and (not self.reviewing or self.review_wgt.isEnabled())):
                     if event.key() in (Qt.Key.Key_A, Qt.Key.Key_D):
                         step = 1 if event.key() == Qt.Key.Key_D else -1
@@ -653,7 +716,7 @@ class MainWindow(MainUI):
         self.files_model.setHorizontalHeaderLabels(["이미지명", "합계", *class_names])
         self.step_requested.emit(AutolabelSequence.IDLE)
         self.update_file_explorer()
-        self.image_canvas.set_classes(class_names)
+        self.image_canvas.set_class_names(class_names)
         self.class_cmb.setCurrentIndex(0)
         summary = ", ".join(class_names[:3])
         if num_classes > 3:
@@ -665,28 +728,54 @@ class MainWindow(MainUI):
         self.log("INFO", "프로젝트 로드 완료")
 
     def on_open_image_folder_btn(self):
-        """이미지 폴더 선택 창을 열고 선택한 폴더의 이미지와 YOLO TXT를 불러옵니다."""
+        """이미지 폴더 선택 창을 열고 현재 형식의 라벨을 함께 불러옵니다."""
         folder = QFileDialog.getExistingDirectory(
             self, "이미지 폴더 선택", self.image_path_le.text() or str(config.ROOT)
         )
         if folder:
-            self.load_folder(Path(folder), Path(folder))
+            self.load_folder(Path(folder), Path(folder), label_format=self.export_format_cmb.currentText())
 
     def on_open_label_folder_btn(self):
-        """라벨 폴더 선택 창을 열고 현재 이미지 목록에 대응하는 YOLO TXT를 불러옵니다."""
+        """현재 형식에 맞는 라벨 폴더 또는 파일을 선택해 이미지를 갱신합니다."""
         if not self.image_paths:
             return
+        label_format = self.export_format_cmb.currentText()
+        if "COCO" in label_format or "MOT" in label_format:
+            label_file, _ = QFileDialog.getOpenFileName(
+                self,
+                "라벨 파일 선택",
+                self.label_path_le.text(),
+                "JSON/TXT Files (*.json *.txt)",
+            )
+            if label_file:
+                self.load_folder(
+                    Path(self.image_path_le.text()),
+                    Path(label_file),
+                    labels_only=True,
+                    label_format=label_format,
+                )
+            return
+
         folder = QFileDialog.getExistingDirectory(self, "라벨 폴더 선택", self.label_path_le.text())
         if folder:
-            self.load_folder(Path(self.image_path_le.text()), Path(folder), labels_only=True)
+            self.load_folder(
+                Path(self.image_path_le.text()),
+                Path(folder),
+                labels_only=True,
+                label_format=label_format,
+            )
 
     def rescan_files(self):
         """현재 이미지·라벨 폴더를 다시 읽어 파일 목록과 라벨을 갱신합니다."""
         if self.image_path_le.text():
-            self.load_folder(Path(self.image_path_le.text()), Path(self.label_path_le.text()))
+            self.load_folder(
+                Path(self.image_path_le.text()),
+                Path(self.label_path_le.text()),
+                label_format=self.export_format_cmb.currentText(),
+            )
 
-    def load_folder(self, image_dir, label_dir, labels_only=False):
-        """폴더의 이미지와 YOLO 라벨을 읽어 현재 작업 데이터와 파일 목록을 교체합니다.
+    def load_folder(self, image_dir, label_dir, labels_only=False, label_format=None):
+        """이미지와 선택 형식의 라벨을 읽어 현재 작업 데이터와 파일 목록을 교체합니다.
 
         미저장 변경 처리 후 별도 스레드에서 읽고 진행 창을 표시합니다.
         읽기에 성공한 경우에만 라벨·편집 이력을 교체하고 파이프라인 초기화를 요청합니다."""
@@ -694,7 +783,15 @@ class MainWindow(MainUI):
             return
         selected = self.image_paths[self.current_image_index] if self.current_image_index >= 0 else None
 
-        worker = FolderWorker(image_dir, label_dir, self.image_paths if labels_only else None)
+        label_format = label_format or self.export_format_cmb.currentText()
+        class_names = [self.class_cmb.itemText(i) for i in range(self.class_cmb.count())]
+        worker = FolderWorker(
+            image_dir,
+            label_dir,
+            self.image_paths if labels_only else None,
+            label_format=label_format,
+            class_names=class_names,
+        )
         progress = QProgressDialog("이미지 및 라벨 읽는 중…", "취소", 0, 100, self)
         progress.setWindowTitle("파일 탐색기")
         progress.setAutoClose(False)
@@ -722,6 +819,7 @@ class MainWindow(MainUI):
         self.image_paths = worker.images
         self.label_paths = worker.paths
         self.labels = worker.labels
+        self.track_ids = worker.track_ids
         self.reference_count = sum(map(len, self.labels.values()))
         # 편집 시 전체 박스 목록을 교체하므로 저장 기준은 얕은 복사로 유지합니다.
         self.saved_labels = self.labels.copy()
@@ -756,6 +854,8 @@ class MainWindow(MainUI):
         self.rescan_files_btn.setEnabled(enabled and bool(self.image_path_le.text()))
         self.open_label_folder_btn.setEnabled(enabled and bool(self.image_paths))
         self.explorer_label_folder_btn.setEnabled(enabled and bool(self.image_paths))
+        self.export_format_cmb.setEnabled(enabled)
+        self.export_btn.setEnabled(enabled)
 
     @Slot(int, int)
     def update_progress(self, current: int, total: int) -> None:
@@ -1111,6 +1211,29 @@ class MainWindow(MainUI):
         self.training_mode_cmb.setToolTip(
             f"목표 {config.TRAIN_TARGET_STEPS}회 업데이트 · 최대 {config.TRAIN_MAX_EPOCHS} epochs · 배치 {cfg.train.loader.batch_size}"
         )
+
+    def export_labels(self):
+        export_mode = self.export_format_cmb.currentText()
+        export_folder = QFileDialog.getExistingDirectory(self, "내보낼 폴더 선택", self.label_path_le.text())
+        if not export_folder:
+            return
+
+        image_root = Path(self.image_path_le.text())
+        match export_mode:
+            case "YOLO (TXT)":
+                export_yolo(export_folder, image_root, self.image_paths, self.labels)
+            case "Pascal VOC (XML)":
+                class_names = [self.class_cmb.itemText(i) for i in range(self.class_cmb.count())]
+                export_pascal_voc(export_folder, image_root, self.image_paths, self.labels, class_names)
+            case "COCO (JSON)":
+                class_names = [self.class_cmb.itemText(i) for i in range(self.class_cmb.count())]
+                export_coco_json(export_folder, image_root, self.image_paths, self.labels, class_names, self.dataset_version)
+            case "MOT Challenge (TXT)":
+                export_mot(export_folder, self.image_paths, self.labels, self.track_ids)
+            case _:
+                self.log(level="WARNING", msg=f"지원하지 않는 export 형식: {export_mode}")
+
+                
 
     def closeEvent(self, event):
         """검수 중에는 창 닫기를 막고, 일반 모드에서는 미저장 변경 확인 후 파이프라인 종료를 요청합니다."""

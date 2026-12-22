@@ -7,7 +7,9 @@ from PySide6.QtCore import QEvent, QSize, Qt
 from PySide6.QtGui import QIcon, QPainter, QShortcut, QStandardItemModel
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -244,7 +246,7 @@ class MainUI(QWidget):
         self.main_spl.setHandleWidth(4)
         self.main_spl.setCollapsible(1, False)
         self.main_spl.setStretchFactor(1, 1)
-        self.main_spl.setSizes([286, 800, 412])
+        self.main_spl.setSizes([286, 800, 286])
         self.canvas_wgt.installEventFilter(self)
         self._build_status_bar(root)
         self.image_canvas.zoom_changed.connect(self._show_zoom)
@@ -501,7 +503,7 @@ class MainUI(QWidget):
     def _build_explorer(self):
         """클래스 선택, 폴더 경로, 검색·필터와 이미지별 라벨 표를 담은 오른쪽 패널을 만듭니다."""
         self.right_panel_wgt = QWidget()
-        self.right_panel_wgt.setMinimumWidth(245)
+        self.right_panel_wgt.setMinimumWidth(286)
         self.main_spl.addWidget(self.right_panel_wgt)
         column = QVBoxLayout(self.right_panel_wgt)
         column.setContentsMargins(8, 0, 0, 0)
@@ -526,6 +528,41 @@ class MainUI(QWidget):
         form.addWidget(self.class_info_lbl)
 
         (
+            self.cnr_filter_frm,
+            self.toggle_cnr_filter_btn,
+            self.cnr_filter_body_wgt,
+            form,
+        ) = section("CNR 필터")
+        self.cnr_filter_frm.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        column.addWidget(self.cnr_filter_frm)
+
+        self.cnr_filter_chk = QCheckBox("CNR 필터 사용")
+        form.addWidget(self.cnr_filter_chk)
+
+        self.cnr_mode_cmb = QComboBox()
+        self.cnr_mode_cmb.addItems(["픽셀 컬러맵", "이상 픽셀만"])
+        row(form, label("표시 방식"), self.cnr_mode_cmb)
+
+        self.cnr_sensitivity_spin = QDoubleSpinBox()
+        self.cnr_sensitivity_spin.setRange(0.1, 6.0)
+        self.cnr_sensitivity_spin.setValue(1.0)
+        self.cnr_sensitivity_spin.setSingleStep(0.1)
+        self.cnr_sensitivity_spin.setFixedWidth(64)
+        self.cnr_margin_spin = QDoubleSpinBox()
+        self.cnr_margin_spin.setRange(1, 100)
+        self.cnr_margin_spin.setValue(5)
+        self.cnr_margin_spin.setDecimals(0)
+        self.cnr_margin_spin.setSuffix(" px")
+        self.cnr_margin_spin.setFixedWidth(64)
+        row(
+            form,
+            label("민감도"),
+            self.cnr_sensitivity_spin,
+            label("배경 링"),
+            self.cnr_margin_spin,
+        )
+
+        (
             self.explorer_frm,
             self.toggle_explorer_btn,
             self.explorer_body_wgt,
@@ -537,22 +574,28 @@ class MainUI(QWidget):
         self.explorer_label_folder_btn = button("라벨 폴더")
         self.image_path_le = QLineEdit(readOnly=True, placeholderText="선택 안 됨")
         self.label_path_le = QLineEdit(readOnly=True, placeholderText="선택 안 됨")
-        for trigger, field, source in (
-            (self.explorer_image_folder_btn, self.image_path_le, self.open_image_folder_btn),
-            (self.explorer_label_folder_btn, self.label_path_le, self.open_label_folder_btn),
+        for folder_button in (
+            self.explorer_image_folder_btn,
+            self.explorer_label_folder_btn,
         ):
-            trigger.setFixedWidth(100)
-            trigger.clicked.connect(source.click)
-            field.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-            row(form, trigger, field).setStretch(1, 1)
-        form.addSpacing(4)
-        self.file_search_le = QLineEdit(placeholderText="파일명 검색")
-        self.file_search_le.setClearButtonEnabled(True)
-        form.addWidget(self.file_search_le)
+            folder_button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.explorer_image_folder_btn.clicked.connect(self.open_image_folder_btn.click)
+        self.explorer_label_folder_btn.clicked.connect(self.open_label_folder_btn.click)
+        for field in (self.image_path_le, self.label_path_le):
+            field.hide()
+
         self.file_filter_cmb = QComboBox()
+        self.file_filter_cmb.setFixedWidth(140)
         self.file_filter_cmb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.file_filter_cmb.addItems(["전체 이미지", "라벨 있음", "라벨 없음"])
-        form.addWidget(self.file_filter_cmb)
+        self.rescan_files_btn = button("재검색")
+        self.rescan_files_btn.setFixedWidth(72)
+        row(form, self.explorer_image_folder_btn, self.explorer_label_folder_btn, self.rescan_files_btn)
+
+        self.file_search_le = QLineEdit(placeholderText="파일명 검색")
+        self.file_search_le.setClearButtonEnabled(True)
+        row(form, self.file_filter_cmb, self.file_search_le)
+
         self.files_tv = QTableView()
         self.files_model = QStandardItemModel(self.files_tv)
         self.files_model.setHorizontalHeaderLabels(["이미지명", "합계"])
@@ -573,8 +616,17 @@ class MainUI(QWidget):
         form.addWidget(self.files_tv, 1)
         self.file_totals_lbl = label("표시 0 / 0장    전체 라벨 0개", "muted")
         form.addWidget(self.file_totals_lbl)
-        self.rescan_files_btn = button("재검색")
-        form.addWidget(self.rescan_files_btn)
+        self.export_format_cmb = QComboBox()
+        self.export_format_cmb.addItems([
+            "YOLO (TXT)",
+            "Pascal VOC (XML)",
+            "COCO (JSON)",
+            "MOT Challenge (TXT)",
+        ])
+        self.export_format_cmb.setEnabled(False)
+        self.export_btn = button("내보내기")
+        self.export_btn.setEnabled(False)
+        row(form, self.export_format_cmb, self.export_btn)
 
 
 def main() -> int:

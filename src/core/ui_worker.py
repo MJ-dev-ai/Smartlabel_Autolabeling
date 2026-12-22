@@ -11,14 +11,24 @@ from src.core.label_io import load_labels
 class FolderWorker(QThread):
     progress = Signal(int)
 
-    def __init__(self, image_dir: Path, label_dir: Path, images=None):
+    def __init__(
+        self,
+        image_dir: Path,
+        label_dir: Path,
+        images=None,
+        label_format: str = "YOLO (TXT)",
+        class_names: list[str] | None = None,
+    ):
         """검색할 이미지·라벨 폴더와 읽기 결과를 보관할 작업 스레드를 초기화합니다."""
         super().__init__()
         self.image_dir = image_dir
         self.label_dir = label_dir
         self.images = images
+        self.label_format = label_format
+        self.class_names = class_names or []
         self.paths = {}
         self.labels = {}
+        self.track_ids = {}
         self.error = ""
 
     def run(self):
@@ -26,25 +36,33 @@ class FolderWorker(QThread):
         try:
             if not self.image_dir.is_dir():
                 raise ValueError(f"이미지 폴더를 찾을 수 없습니다. {self.image_dir}")
-            if not self.label_dir.is_dir():
+            single_file_format = any(
+                name in self.label_format.casefold()
+                for name in ("coco", "mot")
+            )
+            if single_file_format:
+                label_source_available = self.label_dir.is_file()
+            elif not self.label_dir.is_dir():
                 raise ValueError(f"라벨 폴더를 찾을 수 없습니다. {self.label_dir}")
+            else:
+                label_source_available = True
             if self.images is None:
                 self.images = sorted(
                     path for depth in range(IMAGE_SCAN_DEPTH + 1)
                     for path in self.image_dir.glob('*/' * depth + '*')
                     if path.suffix.lower() in IMAGE_EXTENSIONS and path.is_file()
                 )
-            previous = -1
-            for i, img in enumerate(self.images, 1):
-                if self.isInterruptionRequested():
-                    return
-                path = self.label_dir / img.relative_to(self.image_dir).with_suffix(".txt")
-                if path.is_file():
-                    self.paths[img] = path
-                    self.labels[img] = load_labels(img, path)
-                percent = i * 100 // len(self.images)
-                if percent != previous:
-                    self.progress.emit(percent)
-                    previous = percent
+            if self.isInterruptionRequested():
+                return
+            if label_source_available:
+                self.labels, self.paths, track_ids = load_labels(
+                    self.images,
+                    self.label_dir,
+                    self.label_format,
+                    image_root=self.image_dir,
+                    class_names=self.class_names,
+                )
+                self.track_ids = track_ids or {}
+            self.progress.emit(100)
         except (OSError, ValueError) as exc:
             self.error = str(exc)
