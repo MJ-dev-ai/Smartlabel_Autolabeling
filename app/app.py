@@ -22,6 +22,7 @@ class App(QApplication):
         self.window = MainWindow()
         self.window.installEventFilter(self)
         self._actions = dict(pipeline_actions or {})
+        self._shutting_down = False
         self.prompt_weights = config.PET_DINO_WEIGHTS
         self.bert_path = config.PET_DINO_BERT
         self.window.step_requested.connect(self.request_step)
@@ -61,22 +62,20 @@ class App(QApplication):
 
     def eventFilter(self, watched, event):
         """오토라벨링 작업이 실행 중이면 창 닫기를 막고 완료 후 종료하도록 안내합니다."""
-        if watched is self.window and event.type() == QEvent.Type.Close and self.pending_step is not None:
-            self.window.log("WARNING", "현재 작업이 완료된 후 종료할 수 있습니다.")
-            event.ignore()
-            return True
         return super().eventFilter(watched, event)
 
     @Slot()
     def shutdown(self) -> None:
         """앱 종료 시 작업에 중지를 요청하고 FINISH를 예약한 뒤 자원 정리와 스레드 종료를 기다립니다."""
-        if self.completed_step == AutolabelSequence.FINISH:
+        if self._shutting_down:
             return
+        self._shutting_down = True
         # Qt 종료 경로에서는 UI의 요청 제한을 거치지 않고 작업 뒤에 FINISH를 예약합니다.
         self.pipeline.stop_requested.set()
-        self._run_step.emit(AutolabelSequence.FINISH, None, None, {})
-        self.pipeline_thread.wait()
-        self.pipeline_thread.deleteLater()
+        if self.pipeline_thread.isRunning():
+            self._run_step.emit(AutolabelSequence.FINISH, None, None, {})
+            self.pipeline_thread.wait()
+            self.pipeline_thread.deleteLater()
 
     @Slot(AutolabelSequence)
     def request_step(self, step: AutolabelSequence, finish_review: bool = False) -> None:

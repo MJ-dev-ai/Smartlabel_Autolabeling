@@ -14,7 +14,7 @@ import yaml
 from PySide6.QtCore import QEvent, QSignalBlocker, Qt, Signal, Slot
 from PySide6.QtGui import QAction, QKeyEvent, QKeySequence, QStandardItem
 from PySide6.QtWidgets import (
-    QFileDialog, QMessageBox, QProgressDialog, QWidget,
+    QApplication, QFileDialog, QMessageBox, QProgressDialog, QWidget,
 )
 
 from config import config
@@ -1115,8 +1115,10 @@ class MainWindow(MainUI):
     def closeEvent(self, event):
         """검수 중에는 창 닫기를 막고, 일반 모드에서는 미저장 변경 확인 후 파이프라인 종료를 요청합니다."""
         if self.reviewing:
-            self.log("WARNING", "검수 완료 후 종료하세요. 승인한 이미지만 반영됩니다.")
-            event.ignore()
+            # 검수 중에도 X 버튼으로 작업을 중단할 수 있도록 허용합니다.
+            # 저장하지 않은 검수 결과는 폐기되며 QApplication 종료 경로에서 작업 스레드를 정리합니다.
+            event.accept()
+            QApplication.quit()
             return
         if not self.confirm_changes():
             event.ignore()
