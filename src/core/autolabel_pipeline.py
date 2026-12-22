@@ -172,8 +172,9 @@ class AutolabelPipeline(QObject):
         targets = [i for i, r in enumerate(self.bank.records) if not r.labels and not r.is_normal]
         total = len(self.bank.records)
         if step == S.PROMPT_GENERATE:
-            confirmed = total - len(targets)
-            limit = max(0, ceil(total * config.INITIAL_LABEL_RATIO) - confirmed)
+            # 이미 불러온 라벨은 참조 프롬프트로 사용하되, 미라벨 이미지에서
+            # 초기 후보를 별도로 생성합니다.
+            limit = ceil(total * config.INITIAL_LABEL_RATIO)
         else:
             ratio = options.get("generation_ratio", config.AUTOLABEL_ROUND_RATIO)
             if not 0 < ratio <= 1:
@@ -378,11 +379,8 @@ class AutolabelPipeline(QObject):
                 self.available_steps.add(S.IDLE)
             if next_step == S.READY:
                 confirmed = sum(bool(r.labels) or r.is_normal for r in self.bank.records)
-                target = ceil(len(self.bank.records) * config.INITIAL_LABEL_RATIO)
-                if confirmed >= target:
-                    self.available_steps.discard(S.PROMPT_GENERATE)
-                    if confirmed >= 2:
-                        self.available_steps.add(S.TRAIN)
+                if confirmed >= 2:
+                    self.available_steps.add(S.TRAIN)
         if step == S.FINISH:
             QThread.currentThread().quit()
         else:

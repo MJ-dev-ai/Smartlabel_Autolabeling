@@ -62,6 +62,7 @@ class MainWindow(MainUI):
         self.reference_count = 0
         self.predictions: dict[int, list[Prediction]] = {}
         self.prediction_count = 0
+        self.prediction_source: str | None = None
         self.reviewing = False
         self.review_labels: dict[Path, list[ReviewLabel]] = {}
         self.review_candidates: dict[Path, dict[int, Prediction]] = {}
@@ -407,10 +408,11 @@ class MainWindow(MainUI):
             return
         self.current_image_index = idx
         if self.reviewing:
-            threshold = self.review_thresholds.get(img, self.confidence_slider.value() / 100)
-            with QSignalBlocker(self.confidence_slider):
-                self.confidence_slider.setValue(round(threshold * 100))
-            self.confidence_value_lbl.setText(f"{threshold:.2f}")
+            if self.prediction_source != "pet_dino":
+                threshold = self.review_thresholds.get(img, self.confidence_slider.value() / 100)
+                with QSignalBlocker(self.confidence_slider):
+                    self.confidence_slider.setValue(round(threshold * 100))
+                self.confidence_value_lbl.setText(f"{threshold:.2f}")
             self.review("confidence")
         else:
             self.update_navigation()
@@ -804,7 +806,12 @@ class MainWindow(MainUI):
             if not self.review_rows:
                 self.log("INFO", "검수할 후보가 없습니다.")
                 return
-            self.review_thresholds = {path: self.confidence_slider.value() / 100 for path in self.review_labels}
+            threshold = (
+                config.PET_DINO_CONFIDENCE
+                if self.prediction_source == "pet_dino"
+                else self.confidence_slider.value() / 100
+            )
+            self.review_thresholds = {path: threshold for path in self.review_labels}
             self.reviewing = True
             self.work_state_lbl.setText("REVIEW")
             self.auto_labeling_frm.setEnabled(False)
@@ -831,7 +838,11 @@ class MainWindow(MainUI):
             return
         if action == "confidence":
             path = self.image_paths[self.current_image_index]
-            threshold = self.confidence_slider.value() / 100
+            threshold = (
+                config.PET_DINO_CONFIDENCE
+                if self.prediction_source == "pet_dino"
+                else self.confidence_slider.value() / 100
+            )
             previous = self.review_thresholds.get(path, threshold)
             visible = {r.label[0]: r.confidence is None or r.confidence >= threshold
                        for r in self.review_labels[path]}

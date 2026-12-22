@@ -100,6 +100,10 @@ class App(QApplication):
                 window.review("start")
                 return
             window.log("INFO", "검수할 후보가 없어 기존 확정 데이터로 진행합니다.")
+        if step == seq.PROMPT_GENERATE:
+            window.prediction_source = "pet_dino"
+        elif step in (seq.MODEL_GENERATE, seq.FULL_LABELING):
+            window.prediction_source = "rtdetr"
         images = labels = None
         options = {}
         needs_model = step in (seq.PROMPT_GENERATE, seq.TRAIN, seq.MODEL_GENERATE)
