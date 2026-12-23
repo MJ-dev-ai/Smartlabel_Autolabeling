@@ -7,6 +7,7 @@ from PySide6.QtCore import QEvent, QSize, Qt
 from PySide6.QtGui import QIcon, QPainter, QShortcut, QStandardItemModel
 from PySide6.QtWidgets import (
     QApplication,
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -186,7 +187,7 @@ class MainUI(QWidget):
         self.escape_sc = QShortcut("Esc", self, activated=self._restore_window)
         self.zoom_out_btn.clicked.connect(lambda: self.image_canvas.zoom_by(1 / 1.15))
         self.zoom_in_btn.clicked.connect(lambda: self.image_canvas.zoom_by(1.15))
-        self.fit_image_btn.clicked.connect(self.image_canvas.fit_image)
+        self.fit_image_btn.clicked.connect(lambda: self.image_canvas.fit_region(self.image_canvas.fit_rect))
         top = QHBoxLayout()
         top.setSpacing(12)
         root.addLayout(top)
@@ -220,7 +221,17 @@ class MainUI(QWidget):
         self.canvas_wgt = QWidget()
         canvas_layout = QVBoxLayout(self.canvas_wgt)
         canvas_layout.setContentsMargins(0, 0, 0, 0)
-        canvas_layout.addWidget(self.image_canvas, 1)
+        self.image_info_lbl = label("")
+        self.image_info_lbl.setTextFormat(Qt.RichText)
+        self.image_info_lbl.setStyleSheet("font-size: 16pt;")
+        self.image_info_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        canvas_layout.addWidget(self.image_info_lbl)
+        canvas_row = QHBoxLayout()
+        canvas_layout.addLayout(canvas_row, 1)
+        self.review_canvas = ImageCanvas(self.canvas_wgt, is_overview=True)
+        canvas_row.addWidget(self.review_canvas, 1)
+        canvas_row.addWidget(self.image_canvas, 1)
+        self.review_canvas.hide()
         self.review_wgt = QWidget()
         review_layout = QVBoxLayout(self.review_wgt)
         self.review_status_lbl = QLabel()
@@ -361,6 +372,32 @@ class MainUI(QWidget):
         column = QVBoxLayout(self.controls_wgt)
         column.setContentsMargins(0, 0, 8, 0)
         column.setSpacing(8)
+        (
+            self.review_mode_frm,
+            self.toggle_review_mode_btn,
+            self.review_mode_body_wgt,
+            review_form,
+        ) = section("검수 모드")
+        column.addWidget(self.review_mode_frm)
+        review_form.setContentsMargins(5, 5, 5, 5)
+        review_form.setSpacing(4)
+        self.review_mode_group = QButtonGroup(self.review_mode_frm)
+        self.grid_mode_btn = button("그리드 검수")
+        self.label_mode_btn = button("라벨 검수")
+        self.anomaly_mode_btn = button("이상데이터")
+        for mode_btn in (
+            self.grid_mode_btn, self.label_mode_btn, self.anomaly_mode_btn,
+        ):
+            mode_btn.setCheckable(True)
+            self.review_mode_group.addButton(mode_btn)
+            review_form.addWidget(mode_btn)
+        divider = QFrame()
+        divider.setFrameShape(QFrame.Shape.HLine)
+        review_form.addWidget(divider)
+        self.exit_review_mode_btn = button("검수 모드 종료")
+        self.exit_review_mode_btn.setEnabled(False)
+        review_form.addWidget(self.exit_review_mode_btn)
+
         self.controls_sa = QScrollArea()
         self.controls_sa.setWidgetResizable(True)
         self.controls_sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -370,6 +407,7 @@ class MainUI(QWidget):
         stack = QVBoxLayout(self.controls_content_wgt)
         stack.setContentsMargins(0, 0, 0, 0)
         stack.setSpacing(10)
+
         (
             self.auto_labeling_frm,
             self.toggle_auto_labeling_btn,
@@ -377,41 +415,30 @@ class MainUI(QWidget):
             form,
         ) = section("오토라벨링")
         stack.addWidget(self.auto_labeling_frm)
-        form.setSpacing(6)
-        self.generation_model_lbl = label("PET-DINO", "title")
-        row(form, label("후보 생성 모델", "muted"), None, self.generation_model_lbl)
-        self.generation_hint_lbl = label("이미지 폴더를 열어주세요.", "muted")
-        self.generation_hint_lbl.setWordWrap(True)
+        form.setContentsMargins(5, 5, 5, 5)
+        form.setSpacing(4)
         self.generate_initial_labels_btn = button("초기 라벨 후보 생성 (참조 0개)", accent=True)
         self.start_auto_labeling_btn = button("오토라벨링 시작", accent=True)
         self.start_auto_labeling_btn.setToolTip("현재 회차의 검출 모델 학습이 완료되면 실행할 수 있습니다.")
         form.addWidget(self.generate_initial_labels_btn)
-        self.initial_hint_lbl = label("", "muted")
-        self.initial_hint_lbl.setWordWrap(True)
-        form.addWidget(self.initial_hint_lbl)
         self.generate_initial_labels_btn.setEnabled(False)
         self.start_auto_labeling_btn.setEnabled(False)
-        form.addSpacing(5)
         self.start_review_btn = button("라벨 검수")
         self.start_review_btn.setEnabled(False)
         self.start_review_btn.setToolTip("생성된 후보를 검수하고 라벨을 확정합니다.")
         form.addWidget(self.start_review_btn)
-        self.review_hint_lbl = label("검수 대기 0개", "muted")
-        form.addWidget(self.review_hint_lbl)
-        form.addSpacing(5)
         self.start_retrain_btn = button("검출 모델 학습")
         self.start_retrain_btn.setToolTip("저장된 라벨로 검출 모델을 학습하고 가중치를 저장합니다.")
         form.addWidget(self.start_retrain_btn)
-        self.training_hint_lbl = label("이미지 0장  ·  라벨 0개", "muted")
-        form.addWidget(self.training_hint_lbl)
-        form.addSpacing(5)
         form.addWidget(self.start_auto_labeling_btn)
-        form.addWidget(self.generation_hint_lbl)
         self.finish_labeling_btn = button("라벨링 종료")
         self.finish_labeling_btn.setToolTip(
             "현재 회차의 학습 완료 후 실행합니다. 확정 라벨을 유지하고 나머지를 자동 라벨링하며, 저장은 저장 버튼으로 합니다."
         )
         form.addWidget(self.finish_labeling_btn)
+        self.autolabel_status_lbl = label("이미지 폴더를 열어주세요.", "muted")
+        self.autolabel_status_lbl.setWordWrap(True)
+        form.addWidget(self.autolabel_status_lbl)
 
         (
             self.filter_frm,
@@ -560,27 +587,36 @@ class MainUI(QWidget):
         basic_effect_form.setContentsMargins(8, 8, 8, 8)
         basic_effect_form.setSpacing(6)
 
+        def add_split_row(left_label, left_spin, right_label=None, right_spin=None):
+            line = QHBoxLayout()
+            line.setSpacing(8)
+            for caption, spin in ((left_label, left_spin), (right_label, right_spin)):
+                cell = QWidget()
+                cell.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+                line.addWidget(cell, 1)
+                if caption is None:
+                    continue
+                field = QHBoxLayout(cell)
+                field.setContentsMargins(0, 0, 0, 0)
+                field.setSpacing(4)
+                caption.setFixedWidth(64)
+                field.addWidget(caption)
+                field.addWidget(spin, 1)
+            basic_effect_form.addLayout(line)
+
         self.blur_x_chk = QCheckBox("X Blur")
         self.blur_x_spin = QSpinBox()
         self.blur_x_spin.setRange(1, 50)
         self.blur_x_spin.setValue(3)
         self.blur_x_spin.setEnabled(False)
-        self.blur_x_spin.setFixedWidth(44)
+        self.blur_x_spin.setMinimumWidth(48)
         self.blur_y_chk = QCheckBox("Y Blur")
-        self.blur_x_chk.setFixedWidth(48)
-        self.blur_y_chk.setFixedWidth(48)
         self.blur_y_spin = QSpinBox()
         self.blur_y_spin.setRange(1, 50)
         self.blur_y_spin.setValue(3)
         self.blur_y_spin.setEnabled(False)
-        self.blur_y_spin.setFixedWidth(44)
-        row(
-            basic_effect_form,
-            self.blur_x_chk,
-            self.blur_x_spin,
-            self.blur_y_chk,
-            self.blur_y_spin,
-        )
+        self.blur_y_spin.setMinimumWidth(48)
+        add_split_row(self.blur_x_chk, self.blur_x_spin, self.blur_y_chk, self.blur_y_spin)
 
         self.contrast_slider = QSlider(Qt.Horizontal)
         self.contrast_slider.setRange(50, 300)
@@ -591,13 +627,14 @@ class MainUI(QWidget):
         self.contrast_spin.setRange(0.5, 3.0)
         self.contrast_spin.setValue(1.0)
         self.contrast_spin.setSingleStep(0.1)
-        self.contrast_spin.setFixedWidth(56)
+        self.contrast_spin.setMinimumWidth(72)
         contrast_label = label("Contrast")
         contrast_label.setFixedWidth(64)
         contrast_row = row(
             basic_effect_form, contrast_label, self.contrast_slider, self.contrast_spin
         )
-        contrast_row.setStretch(1, 1)
+        contrast_row.setStretch(1, 4)
+        contrast_row.setStretch(2, 1)
 
         self.brightness_slider = QSlider(Qt.Horizontal)
         self.brightness_slider.setRange(-100, 100)
@@ -607,7 +644,7 @@ class MainUI(QWidget):
         self.brightness_spin = QSpinBox()
         self.brightness_spin.setRange(-100, 100)
         self.brightness_spin.setValue(0)
-        self.brightness_spin.setFixedWidth(56)
+        self.brightness_spin.setMinimumWidth(72)
         brightness_label = label("Brightness")
         brightness_label.setFixedWidth(64)
         brightness_row = row(
@@ -616,7 +653,8 @@ class MainUI(QWidget):
             self.brightness_slider,
             self.brightness_spin,
         )
-        brightness_row.setStretch(1, 1)
+        brightness_row.setStretch(1, 4)
+        brightness_row.setStretch(2, 1)
 
         self.clahe_slider = QSlider(Qt.Horizontal)
         self.clahe_slider.setRange(0, 100)
@@ -627,21 +665,21 @@ class MainUI(QWidget):
         self.clahe_spin.setRange(0.0, 10.0)
         self.clahe_spin.setValue(0.0)
         self.clahe_spin.setSingleStep(0.5)
-        self.clahe_spin.setFixedWidth(56)
+        self.clahe_spin.setMinimumWidth(72)
         clahe_label = label("CLAHE")
         clahe_label.setFixedWidth(64)
         clahe_row = row(
             basic_effect_form, clahe_label, self.clahe_slider, self.clahe_spin
         )
-        clahe_row.setStretch(1, 1)
+        clahe_row.setStretch(1, 4)
+        clahe_row.setStretch(2, 1)
 
         self.clahe_tile_spin = QSpinBox()
         self.clahe_tile_spin.setRange(1, 32)
         self.clahe_tile_spin.setValue(8)
-        self.clahe_tile_spin.setFixedWidth(64)
+        self.clahe_tile_spin.setMinimumWidth(48)
         clahe_tile_label = label("CLAHE Tile")
-        clahe_tile_label.setFixedWidth(64)
-        row(basic_effect_form, clahe_tile_label, self.clahe_tile_spin, None)
+        add_split_row(clahe_tile_label, self.clahe_tile_spin)
 
         self.defect_enhance_chk = QCheckBox("Directional Edge")
         basic_effect_form.addWidget(self.defect_enhance_chk)
@@ -649,11 +687,27 @@ class MainUI(QWidget):
         self.defect_kernel_spin.setRange(1, 31)
         self.defect_kernel_spin.setValue(3)
         self.defect_kernel_spin.setSingleStep(2)
-        self.defect_kernel_spin.setFixedWidth(64)
-        row(basic_effect_form, label("커널 K"), self.defect_kernel_spin, None)
+        self.defect_kernel_spin.setMinimumWidth(48)
+        add_split_row(label("커널 K"), self.defect_kernel_spin)
 
         self.defect_filter_chk = QCheckBox("BBoxMask")
         basic_effect_form.addWidget(self.defect_filter_chk)
+        self.mask_threshold_spin = QSpinBox()
+        self.mask_min_size_spin = QSpinBox()
+        for title, spin, maximum, default in (
+            ("Thr:", self.mask_threshold_spin, 255, 24),
+            ("Min:", self.mask_min_size_spin, 100, 3),
+        ):
+            spin.setRange(1, maximum)
+            spin.setValue(default)
+            spin.setMinimumWidth(54)
+            spin.setAccessibleName(title)
+            spin.setEnabled(False)
+            self.defect_filter_chk.toggled.connect(spin.setEnabled)
+        threshold_label = label(self.mask_threshold_spin.accessibleName())
+        min_size_label = label(self.mask_min_size_spin.accessibleName())
+        min_size_label.setWordWrap(True)
+        add_split_row(threshold_label, self.mask_threshold_spin, min_size_label, self.mask_min_size_spin)
         basic_effect_form.addStretch()
         self.image_effect_tabs.addTab(basic_effect_page, "기본 · 마스크")
 

@@ -259,12 +259,14 @@ def save_review_csv(path: Path, updates: dict[str, list[dict]]) -> None:
 
 
 def validate_label(label: Label, width: int, height: int) -> Label:
-    """클래스 ID와 픽셀 XYWH를 검증하고 이미지 크기의 1e-6 이내인 경계 오차를 보정합니다."""
+    """클래스 ID와 픽셀 XYWH를 검증하고 허용 오차 이내의 경계를 이미지에 맞춥니다."""
     label_id, class_id, (x, y, w, h) = label
+    tol_x = width * 1e-6
+    tol_y = height * 1e-6
     if (type(class_id) is not int or not 0 <= class_id <= 2147483647
             or not all(map(isfinite, (x, y, w, h))) or w <= 0 or h <= 0
-            or x < -width * 1e-6 or y < -height * 1e-6
-            or x + w > width * 1.000001 or y + h > height * 1.000001):
+            or x < -tol_x or y < -tol_y
+            or x + w > width + tol_x or y + h > height + tol_y):
         raise ValueError("라벨의 클래스와 박스 좌표를 확인하세요.")
     left, top = max(0., x), max(0., y)
     right, bottom = min(float(width), x + w), min(float(height), y + h)
@@ -293,7 +295,13 @@ def _load_yolo_labels(
         label_path = label_source / image_path.resolve().relative_to(image_root.resolve()).with_suffix(".txt")
         if not label_path.is_file():
             continue
-        width, height, _ = image_size(image_path)
+        reader = QImageReader(str(image_path))
+        size = reader.size()
+        if size.isEmpty():
+            size = reader.read().size()
+            if size.isEmpty():
+                raise ValueError(f"이미지 크기를 읽을 수 없습니다. {image_path.name}")
+        width, height = size.width(), size.height()
         labels = []
         with label_path.open(encoding="utf-8-sig") as file:
             for number, line in enumerate(file, 1):
@@ -309,8 +317,13 @@ def _load_yolo_labels(
                         raise ValueError("열 개수가 올바르지 않습니다.")
                     cls = int(cls)
                     cx, cy, w, h = map(float, (cx, cy, w, h))
-                    bbox = ((cx - w / 2) * width, (cy - h / 2) * height, w * width, h * height)
-                    label = validate_label((len(labels), cls, bbox), width, height)
+                    left = max(0.0, (cx - w / 2) * width)
+                    top = max(0.0, (cy - h / 2) * height)
+                    right = min(float(width), (cx + w / 2) * width)
+                    bottom = min(float(height), (cy + h / 2) * height)
+                    if right <= left or bottom <= top:
+                        continue
+                    label = (len(labels), cls, (left, top, right - left, bottom - top))
                 except ValueError as exc:
                     raise ValueError(f"{label_path.name} {number}행의 YOLO 라벨을 확인하세요.") from exc
                 labels.append(label)
