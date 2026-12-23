@@ -1,0 +1,16 @@
+MMCV
+====
+
+Copyright 2018-2023 OpenMMLab. All rights reserved.
+
+MMCV is distributed under the Apache License, Version 2.0.
+
+The complete license text is available at:
+https://www.apache.org/licenses/LICENSE-2.0
+
+Project source:
+https://github.com/open-mmlab/mmcv
+
+For this project, the vendored or locally built MMCV source is used. Keep
+the original copyright and license notices when redistributing the source
+or any binary built from it.

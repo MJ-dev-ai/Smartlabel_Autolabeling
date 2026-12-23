@@ -1,0 +1,13 @@
+PET-DINO
+========
+
+PET-DINO is distributed under the Apache License, Version 2.0.
+
+The complete license text is retained in:
+../externals/PET-DINO/LICENSE
+
+The license text is also available at:
+https://www.apache.org/licenses/LICENSE-2.0
+
+Project source:
+https://github.com/fuweifuvtoo/PET_DINO
