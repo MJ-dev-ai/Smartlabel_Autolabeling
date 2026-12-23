@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (QGraphicsView, QGraphicsScene, QGraphicsPixmapIte
                                QGraphicsRectItem, QGraphicsSimpleTextItem, QMenu)
 from enum import Enum, auto
 from config.config import ROOT, IMAGE_EXTENSIONS
+from src.core.image_effects import ImageEffectSettings, apply_image_effects
 import numpy as np
 import cv2 as cv
 
@@ -107,6 +108,8 @@ class ImageCanvas(QGraphicsView):
         self._image_item = QGraphicsPixmapItem()
         self._image_item.setZValue(0)
         self._scene.addItem(self._image_item)
+        self._current_image_path: Path | None = None
+        self._image_effect_settings = ImageEffectSettings()
 
         # Selection overlays and the temporary rectangle used while drawing a label.
         self._selection_overlays: dict[int, QGraphicsRectItem] = {}
@@ -224,14 +227,35 @@ class ImageCanvas(QGraphicsView):
         self.display_labels([])
         self.display_predictions([])
         self._image_item.setPixmap(QPixmap())
+        self._current_image_path = None
         self.image_size_changed.emit(QRectF())
         self.resetTransform()
         self.zoom_changed.emit(1.0)
 
+    def set_image_effect_settings(self, settings: ImageEffectSettings) -> None:
+        """표시 효과 설정을 교체하고 현재 이미지에 다시 적용합니다."""
+        self._image_effect_settings = settings
+        self.refresh_image()
+
+    def refresh_image(
+        self,
+        labels: list[tuple[int, int, tuple[float, float, float, float]]] | None = None,
+    ) -> None:
+        """현재 이미지의 효과와 라벨을 다시 렌더링하고 화면 배율은 유지합니다."""
+        if self._current_image_path is None:
+            return
+        if labels is not None:
+            self.display_labels(labels)
+        else:
+            labels = self.get_labels()
+        self._render_image(self._current_image_path, labels)
+        self._scene.setSceneRect(self._image_item.boundingRect())
+        self.image_size_changed.emit(self._image_item.boundingRect())
+
     def display_image(
         self,
         image_path: Path | str,
-        labels: list[tuple[int, int, tuple[float, float, float, float]]] # (label_id, class_id, (x, y, width, height))
+        labels: list[tuple[int, int, tuple[float, float, float, float]]],
     ):
         """이미지 파일과 픽셀 좌표 라벨을 새로 표시하고 선택 상태와 화면 배율을 초기화합니다."""
         image_path = (self._root_path / Path(image_path)).resolve()
@@ -239,19 +263,46 @@ class ImageCanvas(QGraphicsView):
         if not image_path.is_file() or image_path.suffix.lower() not in IMAGE_EXTENSIONS:
             raise ValueError(f"{image_path}는 올바른 이미지 경로가 아닙니다.")
 
-        pixmap = QPixmap(str(image_path))
-        if pixmap.isNull():
-            raise RuntimeError(f"{image_path} 이미지 로드에 실패했습니다.")
-
-        pixmap.setDevicePixelRatio(1.0)
-
         self.display_labels(labels)
         self.display_predictions([])
-        self._image_item.setPixmap(pixmap)
+        self._current_image_path = image_path
+        self._render_image(image_path, labels)
         self._scene.setSceneRect(self._image_item.boundingRect())
         self.image_size_changed.emit(self._image_item.boundingRect())
 
         self.fit_image()
+
+    def _render_image(
+        self,
+        image_path: Path,
+        labels: list[tuple[int, int, tuple[float, float, float, float]]],
+    ) -> None:
+        """현재 효과 설정을 적용한 이미지를 그래픽 아이템에 렌더링합니다."""
+        source = cv.imread(str(image_path), cv.IMREAD_COLOR)
+        if source is None:
+            raise RuntimeError(f"{image_path} 이미지 로드에 실패했습니다.")
+
+        boxes_pixel = [
+            (x, y, x + width, y + height)
+            for _, _, (x, y, width, height) in labels
+        ]
+        displayed = apply_image_effects(
+            source,
+            boxes_pixel,
+            self._image_effect_settings,
+        )
+
+        rgb = cv.cvtColor(displayed, cv.COLOR_BGR2RGB)
+        qimage = QImage(
+            rgb.data,
+            rgb.shape[1],
+            rgb.shape[0],
+            int(rgb.strides[0]),
+            QImage.Format.Format_RGB888,
+        ).copy()
+        pixmap = QPixmap.fromImage(qimage)
+        pixmap.setDevicePixelRatio(1.0)
+        self._image_item.setPixmap(pixmap)
 
     def display_labels(self, labels: list) -> None:
         """현재 이미지의 편집 박스만 교체합니다. 선택·드래그는 초기화하고 이미지와 배율은 유지합니다."""
@@ -414,9 +465,7 @@ class ImageCanvas(QGraphicsView):
         if x1 >= x2 or y1 >= y2:
             return None
         
-        image = self._image_item.pixmap().toImage().convertToFormat(
-            QImage.Format.Format_RGB888
-        )
+        image = self._image_item.pixmap().toImage().convertToFormat(QImage.Format.Format_RGB888)
         crop_image = image.copy(x1, y1, x2 - x1, y2 - y1)
         width = crop_image.width()
         height = crop_image.height()

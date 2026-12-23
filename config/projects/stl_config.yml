@@ -37,3 +37,33 @@ combos:
     image_size:
         default: 544
         options: [544, 640, 960, 1280]
+
+effects:
+    contrast: 1.0
+    brightness: 0
+
+    blur:
+        x_enabled: False
+        y_enabled: False
+
+    clahe:
+        enabled: False
+        clahe_tile: 8
+
+    directional_edge:
+        enabled: False
+        kernel: 3
+
+    bbox_mask:
+        enabled: False
+        threshold: 24
+        min_size: 3
+    
+    cnr:
+        enabled: False
+        mode: 'colormap'
+        sensitivity: 1.0
+        margin: 5
+
+    # 확대 시 보간 없이 표시할지 여부(미구현)
+    pixel_view: True

@@ -20,7 +20,9 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSlider,
+    QSpinBox,
     QSplitter,
+    QTabWidget,
     QTableView,
     QVBoxLayout,
     QWidget,
@@ -246,7 +248,7 @@ class MainUI(QWidget):
         self.main_spl.setHandleWidth(4)
         self.main_spl.setCollapsible(1, False)
         self.main_spl.setStretchFactor(1, 1)
-        self.main_spl.setSizes([286, 800, 286])
+        self.main_spl.setSizes([300, 766, 320])
         self.canvas_wgt.installEventFilter(self)
         self._build_status_bar(root)
         self.image_canvas.zoom_changed.connect(self._show_zoom)
@@ -354,7 +356,7 @@ class MainUI(QWidget):
     def _build_controls(self) -> None:
         """오토라벨링 단계 버튼, 후보 필터와 학습 설정을 담은 왼쪽 설정 패널을 만듭니다."""
         self.controls_wgt = QWidget()
-        self.controls_wgt.setMinimumWidth(250)
+        self.controls_wgt.setMinimumWidth(270)
         self.main_spl.addWidget(self.controls_wgt)
         column = QVBoxLayout(self.controls_wgt)
         column.setContentsMargins(0, 0, 8, 0)
@@ -503,7 +505,7 @@ class MainUI(QWidget):
     def _build_explorer(self):
         """클래스 선택, 폴더 경로, 검색·필터와 이미지별 라벨 표를 담은 오른쪽 패널을 만듭니다."""
         self.right_panel_wgt = QWidget()
-        self.right_panel_wgt.setMinimumWidth(286)
+        self.right_panel_wgt.setMinimumWidth(320)
         self.main_spl.addWidget(self.right_panel_wgt)
         column = QVBoxLayout(self.right_panel_wgt)
         column.setContentsMargins(8, 0, 0, 0)
@@ -536,31 +538,169 @@ class MainUI(QWidget):
         self.cnr_filter_frm.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         column.addWidget(self.cnr_filter_frm)
 
+        self.image_effect_tabs = QTabWidget()
+        self.image_effect_tabs.setObjectName("imageEffectTabs")
+        self.image_effect_tabs.setDocumentMode(False)
+        self.image_effect_tabs.setMinimumWidth(0)
+        self.image_effect_tabs.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.cnr_effect_scroll = QScrollArea()
+        self.cnr_effect_scroll.setObjectName("cnrEffectScroll")
+        self.cnr_effect_scroll.setWidgetResizable(True)
+        self.cnr_effect_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.cnr_effect_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.cnr_effect_scroll.setFrameShape(QFrame.NoFrame)
+        self.cnr_effect_scroll.setMaximumHeight(220)
+        self.cnr_effect_scroll.setWidget(self.image_effect_tabs)
+        form.addWidget(self.cnr_effect_scroll)
+
+        basic_effect_page = QWidget()
+        basic_effect_page.setMinimumWidth(0)
+        basic_effect_page.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        basic_effect_form = QVBoxLayout(basic_effect_page)
+        basic_effect_form.setContentsMargins(8, 8, 8, 8)
+        basic_effect_form.setSpacing(6)
+
+        self.blur_x_chk = QCheckBox("X Blur")
+        self.blur_x_spin = QSpinBox()
+        self.blur_x_spin.setRange(1, 50)
+        self.blur_x_spin.setValue(3)
+        self.blur_x_spin.setEnabled(False)
+        self.blur_x_spin.setFixedWidth(44)
+        self.blur_y_chk = QCheckBox("Y Blur")
+        self.blur_x_chk.setFixedWidth(48)
+        self.blur_y_chk.setFixedWidth(48)
+        self.blur_y_spin = QSpinBox()
+        self.blur_y_spin.setRange(1, 50)
+        self.blur_y_spin.setValue(3)
+        self.blur_y_spin.setEnabled(False)
+        self.blur_y_spin.setFixedWidth(44)
+        row(
+            basic_effect_form,
+            self.blur_x_chk,
+            self.blur_x_spin,
+            self.blur_y_chk,
+            self.blur_y_spin,
+        )
+
+        self.contrast_slider = QSlider(Qt.Horizontal)
+        self.contrast_slider.setRange(50, 300)
+        self.contrast_slider.setValue(100)
+        self.contrast_slider.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.contrast_slider.setFixedHeight(20)
+        self.contrast_spin = QDoubleSpinBox()
+        self.contrast_spin.setRange(0.5, 3.0)
+        self.contrast_spin.setValue(1.0)
+        self.contrast_spin.setSingleStep(0.1)
+        self.contrast_spin.setFixedWidth(56)
+        contrast_label = label("Contrast")
+        contrast_label.setFixedWidth(64)
+        contrast_row = row(
+            basic_effect_form, contrast_label, self.contrast_slider, self.contrast_spin
+        )
+        contrast_row.setStretch(1, 1)
+
+        self.brightness_slider = QSlider(Qt.Horizontal)
+        self.brightness_slider.setRange(-100, 100)
+        self.brightness_slider.setValue(0)
+        self.brightness_slider.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.brightness_slider.setFixedHeight(20)
+        self.brightness_spin = QSpinBox()
+        self.brightness_spin.setRange(-100, 100)
+        self.brightness_spin.setValue(0)
+        self.brightness_spin.setFixedWidth(56)
+        brightness_label = label("Brightness")
+        brightness_label.setFixedWidth(64)
+        brightness_row = row(
+            basic_effect_form,
+            brightness_label,
+            self.brightness_slider,
+            self.brightness_spin,
+        )
+        brightness_row.setStretch(1, 1)
+
+        self.clahe_slider = QSlider(Qt.Horizontal)
+        self.clahe_slider.setRange(0, 100)
+        self.clahe_slider.setValue(0)
+        self.clahe_slider.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.clahe_slider.setFixedHeight(20)
+        self.clahe_spin = QDoubleSpinBox()
+        self.clahe_spin.setRange(0.0, 10.0)
+        self.clahe_spin.setValue(0.0)
+        self.clahe_spin.setSingleStep(0.5)
+        self.clahe_spin.setFixedWidth(56)
+        clahe_label = label("CLAHE")
+        clahe_label.setFixedWidth(64)
+        clahe_row = row(
+            basic_effect_form, clahe_label, self.clahe_slider, self.clahe_spin
+        )
+        clahe_row.setStretch(1, 1)
+
+        self.clahe_tile_spin = QSpinBox()
+        self.clahe_tile_spin.setRange(1, 32)
+        self.clahe_tile_spin.setValue(8)
+        self.clahe_tile_spin.setFixedWidth(64)
+        clahe_tile_label = label("CLAHE Tile")
+        clahe_tile_label.setFixedWidth(64)
+        row(basic_effect_form, clahe_tile_label, self.clahe_tile_spin, None)
+
+        self.defect_enhance_chk = QCheckBox("Directional Edge")
+        basic_effect_form.addWidget(self.defect_enhance_chk)
+        self.defect_kernel_spin = QSpinBox()
+        self.defect_kernel_spin.setRange(1, 31)
+        self.defect_kernel_spin.setValue(3)
+        self.defect_kernel_spin.setSingleStep(2)
+        self.defect_kernel_spin.setFixedWidth(64)
+        row(basic_effect_form, label("커널 K"), self.defect_kernel_spin, None)
+
+        self.defect_filter_chk = QCheckBox("BBoxMask")
+        basic_effect_form.addWidget(self.defect_filter_chk)
+        basic_effect_form.addStretch()
+        self.image_effect_tabs.addTab(basic_effect_page, "기본 · 마스크")
+
+        cnr_effect_page = QWidget()
+        cnr_effect_form = QVBoxLayout(cnr_effect_page)
+        cnr_effect_form.setContentsMargins(6, 4, 6, 4)
+        cnr_effect_form.setSpacing(4)
+
         self.cnr_filter_chk = QCheckBox("CNR 필터 사용")
-        form.addWidget(self.cnr_filter_chk)
+        cnr_effect_form.addWidget(self.cnr_filter_chk)
 
         self.cnr_mode_cmb = QComboBox()
         self.cnr_mode_cmb.addItems(["픽셀 컬러맵", "이상 픽셀만"])
-        row(form, label("표시 방식"), self.cnr_mode_cmb)
+        self.cnr_mode_cmb.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        display_mode_label = label("표시 방식")
+        display_mode_label.setFixedWidth(64)
+        mode_row = row(cnr_effect_form, display_mode_label, self.cnr_mode_cmb)
+        mode_row.setStretch(1, 1)
 
         self.cnr_sensitivity_spin = QDoubleSpinBox()
         self.cnr_sensitivity_spin.setRange(0.1, 6.0)
         self.cnr_sensitivity_spin.setValue(1.0)
         self.cnr_sensitivity_spin.setSingleStep(0.1)
-        self.cnr_sensitivity_spin.setFixedWidth(64)
+        self.cnr_sensitivity_spin.setMinimumWidth(64)
+        self.cnr_sensitivity_spin.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.cnr_margin_spin = QDoubleSpinBox()
         self.cnr_margin_spin.setRange(1, 100)
         self.cnr_margin_spin.setValue(5)
         self.cnr_margin_spin.setDecimals(0)
         self.cnr_margin_spin.setSuffix(" px")
-        self.cnr_margin_spin.setFixedWidth(64)
-        row(
-            form,
-            label("민감도"),
+        self.cnr_margin_spin.setMinimumWidth(64)
+        self.cnr_margin_spin.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        sensitivity_label = label("민감도")
+        sensitivity_label.setFixedWidth(64)
+        margin_label = label("배경 링")
+        margin_label.setFixedWidth(64)
+        sensitivity_row = row(
+            cnr_effect_form,
+            sensitivity_label,
             self.cnr_sensitivity_spin,
-            label("배경 링"),
+            margin_label,
             self.cnr_margin_spin,
         )
+        sensitivity_row.setStretch(1, 1)
+        sensitivity_row.setStretch(3, 1)
+        cnr_effect_form.addStretch()
+        self.image_effect_tabs.addTab(cnr_effect_page, "CNR 분석")
 
         (
             self.explorer_frm,

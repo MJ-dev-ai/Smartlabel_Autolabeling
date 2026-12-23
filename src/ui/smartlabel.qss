@@ -58,6 +58,36 @@ QToolTip { background-color: #3c3c3c; color: #e0e0e0; border: 1px solid #555555;
 QDialog, QInputDialog { background-color: #2b2b2b; color: #e0e0e0; }
 QHeaderView::section { background-color: #3c3c3c; color: #e0e0e0; border: 1px solid #555555; padding: 3px; }
 QTableWidget, QTableView { background-color: #2b2b2b; color: #e0e0e0; border: 1px solid #555555; gridline-color: #555555; selection-background-color: #0d7377; }
+QTabWidget#imageEffectTabs::pane {
+    border: 1px solid #5b5b5b;
+    border-radius: 4px;
+    background-color: #292929;
+    top: -1px;
+}
+QScrollArea#cnrEffectScroll { border: none; background-color: transparent; }
+QScrollArea#cnrEffectScroll > QWidget > QWidget { background-color: transparent; }
+QTabWidget#imageEffectTabs QTabBar::tab {
+    min-height: 22px;
+    padding: 2px 10px;
+    margin-right: 1px;
+    border: 1px solid #4b4b4b;
+    border-bottom: none;
+    border-top-left-radius: 4px;
+    border-top-right-radius: 4px;
+    background-color: #242424;
+    color: #d0d0d0;
+}
+QTabWidget#imageEffectTabs QTabBar::tab:hover:!selected {
+    background-color: #343434;
+    color: #ffffff;
+}
+QTabWidget#imageEffectTabs QTabBar::tab:selected {
+    background-color: #4a4a4a;
+    color: #ffffff;
+    border-color: #777777;
+    border-bottom: 1px solid #4a4a4a;
+    font-weight: bold;
+}
 QPushButton[section="true"] { text-align: left; padding: 5px 8px; font-weight: bold; background-color: #3a3a3a; }
 QPushButton[section="true"]:hover { background-color: #484848; }
 QLabel[kind="title"], QLabel[kind="status"] { font-weight: bold; }

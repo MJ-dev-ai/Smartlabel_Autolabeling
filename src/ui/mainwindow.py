@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from config import config
 from src.core.autolabel_pipeline import AutolabelSequence, Prediction
+from src.core.image_effects import ImageEffectSettings
 from src.core.label_io import (
     Label,
     export_coco_json,
@@ -82,6 +83,7 @@ class MainWindow(MainUI):
         self.trained_model_path: Path | None = None
         self.project_path: Path | None = None
         self.available_steps: frozenset[AutolabelSequence] = frozenset()
+        self.image_effect_settings = ImageEffectSettings()
         self._class_key_buffer = ""
         self._class_key_timer = QTimer(self)
         self._class_key_timer.setSingleShot(True)
@@ -115,6 +117,28 @@ class MainWindow(MainUI):
         self.image_canvas.label_delete_requested.connect(self.update_image_labels)
         self.image_canvas.label_updated.connect(self.update_image_labels)
         self.image_canvas.label_class_changed.connect(self.update_image_labels)
+        self.contrast_slider.valueChanged.connect(self._sync_contrast_slider)
+        self.contrast_spin.valueChanged.connect(self._sync_contrast_spin)
+        self.brightness_slider.valueChanged.connect(self._sync_brightness_slider)
+        self.brightness_spin.valueChanged.connect(self._sync_brightness_spin)
+        self.clahe_slider.valueChanged.connect(self._sync_clahe_slider)
+        self.clahe_spin.valueChanged.connect(self._sync_clahe_spin)
+        for widget in (
+            self.blur_x_chk, self.blur_x_spin,
+            self.blur_y_chk, self.blur_y_spin,
+            self.contrast_slider, self.contrast_spin,
+            self.brightness_slider, self.brightness_spin,
+            self.clahe_slider, self.clahe_spin, self.clahe_tile_spin,
+            self.defect_enhance_chk, self.defect_kernel_spin,
+            self.defect_filter_chk, self.cnr_filter_chk,
+            self.cnr_mode_cmb, self.cnr_sensitivity_spin, self.cnr_margin_spin,
+        ):
+            if hasattr(widget, "toggled"):
+                widget.toggled.connect(self.update_image_effect_settings)
+            if hasattr(widget, "valueChanged"):
+                widget.valueChanged.connect(self.update_image_effect_settings)
+            if hasattr(widget, "currentIndexChanged"):
+                widget.currentIndexChanged.connect(self.update_image_effect_settings)
         self.save_labels_btn.clicked.connect(lambda: self.save_changes())
         self.save_as_btn.clicked.connect(self.save_as)
         self.generate_initial_labels_btn.clicked.connect(lambda: self.step_requested.emit(AutolabelSequence.PROMPT_GENERATE))
@@ -152,6 +176,30 @@ class MainWindow(MainUI):
         self.add_shortcut("정상으로 표시", "Ctrl+Return", self.mark_normal)
         self.add_shortcut("파일명 검색", "Ctrl+F", self.file_search_le.setFocus)
         self.add_shortcut("화면 맞춤", "Ctrl+0", self.image_canvas.fit_image)
+
+    def _sync_contrast_slider(self, value: int) -> None:
+        with QSignalBlocker(self.contrast_spin):
+            self.contrast_spin.setValue(value / 100.0)
+
+    def _sync_contrast_spin(self, value: float) -> None:
+        with QSignalBlocker(self.contrast_slider):
+            self.contrast_slider.setValue(round(value * 100))
+
+    def _sync_brightness_slider(self, value: int) -> None:
+        with QSignalBlocker(self.brightness_spin):
+            self.brightness_spin.setValue(value)
+
+    def _sync_brightness_spin(self, value: int) -> None:
+        with QSignalBlocker(self.brightness_slider):
+            self.brightness_slider.setValue(value)
+
+    def _sync_clahe_slider(self, value: int) -> None:
+        with QSignalBlocker(self.clahe_spin):
+            self.clahe_spin.setValue(value / 10.0)
+
+    def _sync_clahe_spin(self, value: float) -> None:
+        with QSignalBlocker(self.clahe_slider):
+            self.clahe_slider.setValue(round(value * 10))
 
     def add_shortcut(self, name, key, callback):
         """창에 키보드 단축키를 등록하고 입력 시 지정한 함수를 호출하도록 연결합니다."""
@@ -193,6 +241,7 @@ class MainWindow(MainUI):
                 if self.review_status.pop(img, None) == "승인":
                     self.review_changed.emit(self.current_image_index, None)
                 self.review("confidence")
+                self.image_canvas.refresh_image()
             return
         if self.labels.get(img) == labels and img not in self.auto_labeled_images:
             return
@@ -204,6 +253,7 @@ class MainWindow(MainUI):
         before = Counter(cls for _, cls, _ in self.labels.get(img, []))
         self.labels[img] = labels
         self.image_canvas.display_predictions([])
+        self.image_canvas.refresh_image()
         if labels == self.saved_labels.get(img):
             self.modified_images.discard(img)
         else:
@@ -247,7 +297,7 @@ class MainWindow(MainUI):
             self.update_totals()
             self.update_navigation()
             if row == self.current_image_index:
-                self.image_canvas.display_labels(labels)
+                self.image_canvas.refresh_image(labels)
                 self.image_canvas.display_predictions([])
 
     @Slot(object)
@@ -285,7 +335,7 @@ class MainWindow(MainUI):
                               else (self.review_redo, self.review_undo))
             if source.get(img):
                 labels = source[img][-1]
-                self.image_canvas.display_labels([record.label for record in labels])
+                self.image_canvas.refresh_image([record.label for record in labels])
                 target.setdefault(img, []).append(self.review_labels[img])
                 self.review_labels[img] = source[img].pop()
                 if self.review_status.pop(img, None) == "승인":
@@ -295,7 +345,7 @@ class MainWindow(MainUI):
         if not source.get(img):
             return
         labels, automatic = source[img][-1]
-        self.image_canvas.display_labels(labels or [])
+        self.image_canvas.refresh_image(labels or [])
         target.setdefault(img, []).append((self.labels.get(img), img in self.auto_labeled_images))
         source[img].pop()
 
@@ -410,10 +460,7 @@ class MainWindow(MainUI):
         try:
             labels = ([record.label for record in self.review_labels[img]]
                       if self.reviewing else self.labels.get(img, []))
-            if idx == self.current_image_index:
-                self.image_canvas.display_labels(labels)
-            else:
-                self.image_canvas.display_image(img, labels)
+            self.image_canvas.display_image(img, labels)
             self.image_canvas.display_predictions(
                 self.predictions.get(idx, []) if not self.reviewing and img not in self.labels else []
             )
@@ -691,7 +738,7 @@ class MainWindow(MainUI):
             _project_yml = Path(selected)
         project_yml = Path(_project_yml)
         try:
-            project_name, class_names, combos = config.load_project(project_yml)
+            project_name, class_names, combos, effects = config.load_project(project_yml)
             if combos or not self.training_mode_cmb.count():
                 self.setup_project_combos(combos)
         except (OSError, yaml.YAMLError, ValueError, TypeError) as exc:
@@ -701,6 +748,7 @@ class MainWindow(MainUI):
         num_classes = len(class_names)
         self.project_path = project_yml.resolve()
         self.class_names = class_names
+        self.apply_project_effects(effects)
         self.project_name_lbl.setText(project_name)
         self.project_name_lbl.setToolTip(str(project_yml))
         self.class_cmb.clear()
@@ -726,6 +774,118 @@ class MainWindow(MainUI):
 
         self.select_trained_model()
         self.log("INFO", "프로젝트 로드 완료")
+
+    def apply_project_effects(self, effects: dict) -> None:
+        """프로젝트 YAML의 effects 설정을 화질 보정 UI와 상태 객체에 반영합니다."""
+        blur = effects.get("blur", {})
+        clahe = effects.get("clahe", {})
+        directional_edge = effects.get("directional_edge", {})
+        bbox_mask = effects.get("bbox_mask", {})
+        cnr = effects.get("cnr", {})
+        sections = (blur, clahe, directional_edge, bbox_mask, cnr)
+        if not all(isinstance(section, dict) for section in sections):
+            raise ValueError("effects 하위 설정은 매핑이어야 합니다.")
+
+        widgets = (
+            self.blur_x_chk, self.blur_x_spin, self.blur_y_chk, self.blur_y_spin,
+            self.contrast_slider, self.contrast_spin,
+            self.brightness_slider, self.brightness_spin,
+            self.clahe_slider, self.clahe_spin, self.clahe_tile_spin,
+            self.defect_enhance_chk, self.defect_kernel_spin,
+            self.defect_filter_chk, self.cnr_filter_chk, self.cnr_mode_cmb,
+            self.cnr_sensitivity_spin, self.cnr_margin_spin,
+        )
+        for widget in widgets:
+            widget.blockSignals(True)
+        try:
+            contrast = float(effects.get("contrast", 1.0))
+            brightness = int(effects.get("brightness", 0))
+            clahe_clip = float(clahe.get("enabled", False)) * float(
+                clahe.get("clip", 0.0)
+            )
+            self.blur_x_chk.setChecked(bool(blur.get("x_enabled", False)))
+            self.blur_x_spin.setValue(int(blur.get("x", self.blur_x_spin.value())))
+            self.blur_y_chk.setChecked(bool(blur.get("y_enabled", False)))
+            self.blur_y_spin.setValue(int(blur.get("y", self.blur_y_spin.value())))
+            self.contrast_spin.setValue(contrast)
+            self.contrast_slider.setValue(round(contrast * 100))
+            self.brightness_spin.setValue(brightness)
+            self.brightness_slider.setValue(brightness)
+            self.clahe_spin.setValue(clahe_clip)
+            self.clahe_slider.setValue(round(clahe_clip * 10))
+            self.clahe_tile_spin.setValue(int(clahe.get("clahe_tile", 8)))
+            self.defect_enhance_chk.setChecked(bool(directional_edge.get("enabled", False)))
+            self.defect_kernel_spin.setValue(int(directional_edge.get("kernel", 3)))
+            self.defect_filter_chk.setChecked(bool(bbox_mask.get("enabled", False)))
+            self.cnr_filter_chk.setChecked(bool(cnr.get("enabled", False)))
+            self.cnr_mode_cmb.setCurrentIndex(
+                0 if cnr.get("mode", "colormap") == "colormap" else 1
+            )
+            self.cnr_sensitivity_spin.setValue(float(cnr.get("sensitivity", 1.0)))
+            self.cnr_margin_spin.setValue(int(cnr.get("margin", 5)))
+        finally:
+            for widget in widgets:
+                widget.blockSignals(False)
+
+        self.blur_x_spin.setEnabled(self.blur_x_chk.isChecked())
+        self.blur_y_spin.setEnabled(self.blur_y_chk.isChecked())
+        self.cnr_mode_cmb.setEnabled(self.cnr_filter_chk.isChecked())
+        self.cnr_sensitivity_spin.setEnabled(self.cnr_filter_chk.isChecked())
+        self.cnr_margin_spin.setEnabled(
+            self.cnr_filter_chk.isChecked() and self.cnr_mode_cmb.currentIndex() == 1
+        )
+        self.image_effect_settings = ImageEffectSettings(
+            blur_x=self.blur_x_spin.value() if self.blur_x_chk.isChecked() else 0,
+            blur_y=self.blur_y_spin.value() if self.blur_y_chk.isChecked() else 0,
+            contrast=self.contrast_spin.value(),
+            brightness=self.brightness_spin.value(),
+            clahe_clip=self.clahe_spin.value(),
+            clahe_tile=self.clahe_tile_spin.value(),
+            defect_enhance=self.defect_enhance_chk.isChecked(),
+            defect_kernel_size=self.defect_kernel_spin.value(),
+            defect_filter=self.defect_filter_chk.isChecked(),
+            defect_filter_threshold=int(bbox_mask.get("threshold", 24)),
+            defect_filter_min_size=int(bbox_mask.get("min_size", 3)),
+            cnr_pixel=self.cnr_filter_chk.isChecked(),
+            cnr_mode=self.cnr_mode_cmb.currentData() or (
+                "colormap" if self.cnr_mode_cmb.currentIndex() == 0 else "threshold"
+            ),
+            cnr_sensitivity=self.cnr_sensitivity_spin.value(),
+            cnr_margin=self.cnr_margin_spin.value(),
+        )
+        self.image_canvas.set_image_effect_settings(self.image_effect_settings)
+
+    def update_image_effect_settings(self, *_args) -> None:
+        """현재 이미지 효과 UI 값을 캔버스의 표시 설정에 반영합니다."""
+        self.blur_x_spin.setEnabled(self.blur_x_chk.isChecked())
+        self.blur_y_spin.setEnabled(self.blur_y_chk.isChecked())
+        self.cnr_mode_cmb.setEnabled(self.cnr_filter_chk.isChecked())
+        self.cnr_sensitivity_spin.setEnabled(self.cnr_filter_chk.isChecked())
+        self.cnr_margin_spin.setEnabled(
+            self.cnr_filter_chk.isChecked()
+            and self.cnr_mode_cmb.currentIndex() == 1
+        )
+
+        self.image_effect_settings = ImageEffectSettings(
+            blur_x=self.blur_x_spin.value() if self.blur_x_chk.isChecked() else 0,
+            blur_y=self.blur_y_spin.value() if self.blur_y_chk.isChecked() else 0,
+            contrast=self.contrast_spin.value(),
+            brightness=self.brightness_spin.value(),
+            clahe_clip=self.clahe_spin.value(),
+            clahe_tile=self.clahe_tile_spin.value(),
+            defect_enhance=self.defect_enhance_chk.isChecked(),
+            defect_kernel_size=self.defect_kernel_spin.value(),
+            defect_filter=self.defect_filter_chk.isChecked(),
+            defect_filter_threshold=self.image_effect_settings.defect_filter_threshold,
+            defect_filter_min_size=self.image_effect_settings.defect_filter_min_size,
+            cnr_pixel=self.cnr_filter_chk.isChecked(),
+            cnr_mode=self.cnr_mode_cmb.currentData() or (
+                "colormap" if self.cnr_mode_cmb.currentIndex() == 0 else "threshold"
+            ),
+            cnr_sensitivity=self.cnr_sensitivity_spin.value(),
+            cnr_margin=self.cnr_margin_spin.value(),
+        )
+        self.image_canvas.set_image_effect_settings(self.image_effect_settings)
 
     def on_open_image_folder_btn(self):
         """이미지 폴더 선택 창을 열고 현재 형식의 라벨을 함께 불러옵니다."""

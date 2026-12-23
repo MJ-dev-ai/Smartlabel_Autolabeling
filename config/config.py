@@ -57,8 +57,8 @@ DOCS = ROOT / "docs"
 LICENSES = ROOT / "licenses"
 
 
-def load_project(path: Path) -> tuple[str, list[str], dict]:
-    """프로젝트 이름, 클래스, 화면에 표시할 선택지와 기본값을 읽는다."""
+def load_project(path: Path) -> tuple[str, list[str], dict, dict]:
+    """프로젝트 이름, 클래스, 콤보 선택지와 화질 보정 설정을 읽는다."""
     with path.open(encoding="utf-8-sig") as file:
         project = yaml.safe_load(file)
     if not isinstance(project, dict):
@@ -81,7 +81,12 @@ def load_project(path: Path) -> tuple[str, list[str], dict]:
     if not isinstance(combos, dict):
         raise ValueError("combos 형식을 확인하세요.")
     combos.pop("generation", None)  # 이전 프로젝트의 수동 생성 기준은 사용하지 않는다.
-    return name, classes, combos
+    effects = project.get("effects", {})
+    if effects is None:
+        effects = {}
+    if not isinstance(effects, dict):
+        raise ValueError("effects 형식을 확인하세요.")
+    return name, classes, combos, effects
 
 
 def project_choices(combos: dict) -> dict:
