@@ -4,7 +4,7 @@ import numpy as np
 
 
 def write_to_json(config: dict, filename: str):
-    """Save config to json file.
+    """save config to json file.
 
     Args:
         config (dict): Config to be saved.
@@ -16,7 +16,7 @@ def write_to_json(config: dict, filename: str):
 
 
 def expand_rates(dilation: tuple, config: dict) -> list:
-    """Expand dilation rate according to config.
+    """expand dilation rate according to config.
 
     Args:
         dilation (int): _description_

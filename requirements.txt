@@ -1,13 +1,13 @@
-# Windows x64 / Python 3.13 / PyTorch CUDA 12.8 runtime.
-# MMCV is built from the local source in externals/mmcv.
---extra-index-url https://download.pytorch.org/whl/cu128
+# Windows x64 / Python 3.11 / PyTorch CUDA 12.1 runtime.
+--extra-index-url https://download.pytorch.org/whl/cu121
+--find-links https://download.openmmlab.com/mmcv/dist/cu121/torch2.1/index.html
+--only-binary mmcv
 
-torch==2.8.0+cu128
-torchvision==0.23.0+cu128
+torch==2.1.0+cu121
+torchvision==0.16.0+cu121
 numpy==1.26.4
 
-# Local MMCV source. Build it with build_mmcv.ps1 or build_mmcv.sh first.
--e ./externals/mmcv
+mmcv==2.1.0
 mmengine==0.10.7
 
 transformers==4.40.2

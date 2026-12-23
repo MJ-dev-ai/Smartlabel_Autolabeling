@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 import torch
 
-from mmcv.utils import IS_CUDA_AVAILABLE, IS_MUSA_AVAILABLE
+from mmcv.utils import IS_CUDA_AVAILABLE
 
 
 class TestNMSQuadri:
@@ -14,10 +14,6 @@ class TestNMSQuadri:
             'cuda',
             marks=pytest.mark.skipif(
                 not IS_CUDA_AVAILABLE, reason='requires CUDA support')),
-        pytest.param(
-            'musa',
-            marks=pytest.mark.skipif(
-                not IS_MUSA_AVAILABLE, reason='requires MUSA support'))
     ])
     def test_ml_nms_quadri(self, device):
         from mmcv.ops import nms_quadri
@@ -48,10 +44,6 @@ class TestNMSQuadri:
             'cuda',
             marks=pytest.mark.skipif(
                 not IS_CUDA_AVAILABLE, reason='requires CUDA support')),
-        pytest.param(
-            'musa',
-            marks=pytest.mark.skipif(
-                not IS_MUSA_AVAILABLE, reason='requires MUSA support'))
     ])
     def test_nms_quadri(self, device):
         from mmcv.ops import nms_quadri
@@ -79,10 +71,6 @@ class TestNMSQuadri:
             'cuda',
             marks=pytest.mark.skipif(
                 not IS_CUDA_AVAILABLE, reason='requires CUDA support')),
-        pytest.param(
-            'musa',
-            marks=pytest.mark.skipif(
-                not IS_MUSA_AVAILABLE, reason='requires MUSA support'))
     ])
     def test_batched_nms(self, device):
         # test batched_nms with nms_quadri

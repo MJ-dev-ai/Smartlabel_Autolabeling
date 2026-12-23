@@ -204,7 +204,7 @@ python run.py
 
 현재 Windows에서 실행 확인한 조합은 **Python 3.11 · PyTorch 2.1.0+cu121 ·
 TorchVision 0.16.0+cu121 · MMCV 2.1.0 · NumPy 1.26.4**입니다.
-[requirements-petdino.txt](requirements-petdino.txt)에 공용 의존성과 공식 MMCV
+[requirements.txt](requirements.txt)에 공용 의존성과 공식 MMCV
 wheel 주소를 고정했습니다. `accelerate`도 고정해 설치 중 PyTorch가 교체되는 것을 막습니다.
 
 ```powershell
@@ -213,14 +213,13 @@ conda activate petdino
 conda env config vars set PYTHONNOUSERSITE=1
 conda deactivate
 conda activate petdino
-python -m pip install -r requirements-petdino.txt
+python -m pip install -r requirements.txt
 python -m pip check
 python -c "import torch, mmcv; from mmcv.ops import MultiScaleDeformableAttention; print(torch.__version__, torch.version.cuda, mmcv.__version__)"
 python run.py
 ```
 
-기존 `requirements.txt`는 Python 3.13·PyTorch 2.8 계열이므로 이 환경에 덮어 설치하지
-않습니다. PET-DINO의 수정된 `mmdet`은 `externals/PET-DINO`에서 사용하며 별도의
+PET-DINO의 수정된 `mmdet`은 `externals/PET-DINO`에서 사용하며 별도의
 PyPI `mmdet`은 설치하지 않습니다. `mmcv-lite`로 대체할 수 없습니다.
 
 ### 모델 파일 배치

@@ -51,7 +51,7 @@ class CrissCrossAttention(nn.Module):
         self.in_channels = in_channels
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Forward function of Criss-Cross Attention.
+        """forward function of Criss-Cross Attention.
 
         Args:
             x (torch.Tensor): Input feature with the shape of

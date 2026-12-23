@@ -51,13 +51,12 @@ class DeformConv2dFunction(Function):
 
     @staticmethod
     def _npu_backward(ctx, grad_output):
-        import torch_npu
         input_tensor, weight, offset_out, offset_all, sort_index_for_npu_bp = \
             ctx.saved_tensors
         grad_input, grad_weight, grad_offset_all, grad_bias = \
-            torch_npu.npu_deformable_conv2dbk(
+            torch.npu_deformable_conv2dbk(
                 input_tensor, grad_output, offset_out, weight, offset_all,
-                kernel_size=[weight.shape[2], weight.shape[3]],
+                kernel_size=[weight.shape[3], weight.shape[2]],
                 stride=[1, 1, ctx.stride[0], ctx.stride[1]],
                 padding=[ctx.padding[0], ctx.padding[0], ctx.padding[1],
                          ctx.padding[1]],
@@ -449,9 +448,7 @@ if IS_MLU_AVAILABLE:
 
     @MODELS.register_module('DCN', force=True)
     class DeformConv2dPack_MLU(DeformConv2d):
-        """This class is the DCN implementation of the MLU device.
-
-        The MLU
+        """This class is the DCN implementation of the MLU device. The MLU
         backend support of the operator has been implemented in torchvision.
         The mmcv registration mechanism is used for multiplexing here. The
         torchvision implementation of DCN is called.
