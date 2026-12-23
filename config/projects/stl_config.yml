@@ -43,8 +43,9 @@ effects:
     brightness: 0
 
     blur:
-        x_enabled: False
-        y_enabled: False
+        enabled: False
+        blur_x: 3
+        blur_y: 3
 
     clahe:
         enabled: False

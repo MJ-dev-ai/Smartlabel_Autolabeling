@@ -62,22 +62,33 @@ class ImageEffectSettings:
     def to_dict(self) -> dict:
         """smartlabel.yml 저장용 직렬화"""
         return {
-            'blur_x': self.blur_x,
-            'blur_y': self.blur_y,
-            'contrast': self.contrast,
-            'brightness': self.brightness,
-            'clahe_clip': self.clahe_clip,
-            'clahe_tile': self.clahe_tile,
-            'defect_enhance': self.defect_enhance,
-            'defect_kernel_size': self.defect_kernel_size,
-            'defect_filter': self.defect_filter,
-            'defect_filter_threshold': self.defect_filter_threshold,
-            'defect_filter_min_size': self.defect_filter_min_size,
-            'cnr_pixel': self.cnr_pixel,
-            'cnr_mode': self.cnr_mode,
-            'cnr_sensitivity': self.cnr_sensitivity,
-            'cnr_margin': self.cnr_margin,
-            'pixel_view': self.pixel_view,
+            "contrast": self.contrast,
+            "brightness": self.brightness,
+            "blur": {
+                "enabled": self.blur_x > 0 or self.blur_y > 0,
+                "blur_x": self.blur_x,
+                "blur_y": self.blur_y,
+            },
+            "clahe": {
+                "enabled": self.clahe_clip > 0,
+                "clahe_tile": self.clahe_tile,
+            },
+            "directional_edge": {
+                "enabled": self.defect_enhance,
+                "kernel": self.defect_kernel_size,
+            },
+            "bbox_mask": {
+                "enabled": self.defect_filter,
+                "threshold": self.defect_filter_threshold,
+                "min_size": self.defect_filter_min_size
+            },
+            "cnr": {
+                "enabled": self.cnr_pixel,
+                "mode": self.cnr_mode,
+                "sensitivity": self.cnr_sensitivity,
+                "margin": self.cnr_margin
+            },
+            "pixel_view": self.pixel_view
         }
 
 def apply_image_corrections(image: np.ndarray, settings: ImageEffectSettings) -> np.ndarray:
@@ -139,11 +150,7 @@ def apply_cnr_pixel_overlay(
                 # 4) sensitivity로 컬러맵 대비 조정
                 gain = max(0.1, float(settings.cnr_sensitivity))
                 normalized_f = (normalized_f - 0.5) * gain + 0.5
-                normalized = np.clip(
-                    normalized_f * 255.0,
-                    0,
-                    255,
-                ).astype(np.uint8)
+                normalized = np.clip(normalized_f * 255.0, 0, 255).astype(np.uint8)
 
             # 5) VIRIDIS 컬러맵으로 변환
             color_roi = cv2.applyColorMap(normalized, cv2.COLORMAP_VIRIDIS)
@@ -230,8 +237,7 @@ def apply_image_effects(
     # HHR3 구조상 Directional Edge는 기본 보정 이후의 별도 후처리 단계입니다.
     if settings.defect_enhance:
         corrected = _apply_directional_edge(
-            corrected,
-            int(settings.defect_kernel_size),
+            corrected, int(settings.defect_kernel_size),
         )
 
     if settings.defect_filter:
