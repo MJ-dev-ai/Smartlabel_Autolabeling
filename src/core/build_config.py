@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from config.config import PET_DINO, PET_DINO_BERT, PET_DINO_WEIGHTS, RTDETR
+from config.config import PET_DINO_BERT, PET_DINO_CONFIG, PET_DINO_WEIGHTS, RTDETR, RTDETR_CONFIGS
 
 if TYPE_CHECKING:
     from mmengine.config import Config
@@ -82,7 +82,7 @@ def update_combos(combos: dict) -> dict:
 class PETDINOConfig:
     weights: Path = PET_DINO_WEIGHTS
     bert_path: Path = PET_DINO_BERT
-    config: Path = PET_DINO / "configs/pet_dino/pet_dino_swin-t_8xb4_12e_obj365.py"
+    config: Path = PET_DINO_CONFIG
 
     def validate(self) -> None:
         """추론에 필요한 설정 파일, 체크포인트와 BERT 리소스를 확인합니다."""
@@ -389,7 +389,7 @@ class RTDETRConfig:
         elif model_size == "L":
             cfg.build_accurate_config()
         else:
-            cfg.build_default_config(RTDETR / "configs/medium.yml")
+            cfg.build_default_config(RTDETR_CONFIGS / "medium.yml")
         cfg.student.encoder.eval_spatial_size = [imgsz, imgsz]
         cfg.student.decoder.eval_spatial_size = [imgsz, imgsz]
         if classes is not None:
@@ -411,7 +411,7 @@ class RTDETRConfig:
     def build_default_config(self, path: Path | None = None) -> RTDETRConfig:
         """기본 YAML과 추가 설정 파일을 읽어 현재 Config의 항목을 채우고 자신을 반환합니다."""
         cfg = {}
-        files = [RTDETR / "configs/defaults.yml"]
+        files = [RTDETR_CONFIGS / "defaults.yml"]
         if path is not None:
             files.append(path)
         # include 파일을 먼저 읽고 해당 파일의 설정을 덮어씁니다.
@@ -526,7 +526,7 @@ class RTDETRConfig:
     def build_fast_config(self, path: Path | None = None) -> RTDETRConfig:
         """현재 Config에 기본 설정을 채운 뒤 Fast YAML의 모델 구조를 적용하고 자신을 반환합니다."""
         self.build_default_config(path)
-        with (RTDETR / "configs/fast.yml").open(encoding="utf-8") as file:
+        with (RTDETR_CONFIGS / "fast.yml").open(encoding="utf-8") as file:
             cfg = yaml.safe_load(file)
         self.student.backbone_type = cfg["RTv4"]["backbone"]
         self.student.backbone.update(cfg["HGNetv2"])
@@ -537,7 +537,7 @@ class RTDETRConfig:
     def build_accurate_config(self, path: Path | None = None) -> RTDETRConfig:
         """현재 Config에 기본 설정을 채운 뒤 Accurate YAML의 모델·증류 설정을 적용하고 자신을 반환합니다."""
         self.build_default_config(path)
-        with (RTDETR / "configs/accurate.yml").open(encoding="utf-8") as file:
+        with (RTDETR_CONFIGS / "accurate.yml").open(encoding="utf-8") as file:
             cfg = yaml.safe_load(file)
         self.student.backbone_type = cfg["RTv4"]["backbone"]
         self.student.backbone.update(cfg["HGNetv2"])

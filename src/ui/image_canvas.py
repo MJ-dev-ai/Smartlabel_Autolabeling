@@ -863,52 +863,50 @@ class ImageCanvas(QGraphicsView):
         button = event.button()
         pos = event.position().toPoint()
         scene_pos = self.mapToScene(pos)
-        if button == Qt.MouseButton.MiddleButton:
-            self.state = InteractionState.PANNING
-        elif button == Qt.MouseButton.LeftButton:
-            ctrl_pressed = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+        match button:
+            case Qt.MouseButton.MiddleButton:
+                # 휠 클릭 드래그
+                self.state = InteractionState.PANNING
 
-            self._resize_handle = self._resize_handle_at(pos)
-
-            if self._resize_handle is not None:
-                label_id = self._resize_handle[0]
+            case Qt.MouseButton.LeftButton if (handle := self._resize_handle_at(pos)) is not None:
+                # 라벨 박스 리사이즈 핸들 클릭
+                label_id, _ = handle
                 if label_id not in self._selected_label_ids:
                     self.select_label(label_id)
-            elif ctrl_pressed:
-                label_id = self._label_id_at(scene_pos)
-                self.select_label(label_id, toggle=True)
+                self._resize_handle = handle
+                self._resize_origin = self._label_items[label_id][1].rect()
+                self.state = InteractionState.EDITING_LABEL
+
+            case Qt.MouseButton.LeftButton if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                # 컨트롤 클릭 (다중선택)
+                self.select_label(self._label_id_at(scene_pos), toggle=True)
                 event.accept()
                 return
-            else:
-                label_id = self._label_id_at(scene_pos)
+
+            case Qt.MouseButton.LeftButton if (label_id := self._label_id_at(scene_pos)) is not None:
+                # 라벨 박스 클릭
                 self._pressed_label_id = label_id
-                if label_id is None:
-                    self.select_label(None)
-                elif label_id not in self._selected_label_ids:
+                if label_id not in self._selected_label_ids:
                     self.select_label(label_id)
-            if self._selected_label_ids:
+                self._move_origins = {
+                    selected_id: self._label_items[selected_id][1].rect()
+                    for selected_id in self._selected_label_ids
+                }
                 self.state = InteractionState.EDITING_LABEL
-                if self._resize_handle is not None:
-                    label_id = self._resize_handle[0]
-                    self._resize_origin = self._label_items[label_id][1].rect()
-                    self._move_origins.clear()
-                else:
-                    self._resize_origin = None
-                    self._move_origins = {
-                        label_id: self._label_items[label_id][1].rect()
-                        for label_id in self._selected_label_ids
-                    }
-            else:
-                self.state = InteractionState.IDLE
+
+            case Qt.MouseButton.LeftButton:
+                # 배경 클릭
+                self.select_label(None)
                 if self._current_class_id is None:
                     event.accept()
                     return
                 self.state = InteractionState.DRAWING_LABEL
                 self._drawing_area.setRect(QRectF(scene_pos, scene_pos))
                 self._drawing_area.show()
-        else:
-            super().mousePressEvent(event)
-            return
+
+            case _:
+                super().mousePressEvent(event)
+                return
 
         self._active_button = button
         self._last_pos = pos
@@ -1006,43 +1004,36 @@ class ImageCanvas(QGraphicsView):
         if self._active_button is None:
             event.accept()
             return
-        action = self.state
-        origin = self._resize_origin
-        resize_handle = self._resize_handle
-        move_origins = self._move_origins.copy()
-        clicked_without_drag = (
-            action == InteractionState.EDITING_LABEL
-            and resize_handle is None
-            and self._pressed_label_id is not None
-            and self._last_pos is not None
-            and (event.position().toPoint() - self._last_pos).manhattanLength() == 0
-        )
-        pressed_label_id = self._pressed_label_id
-        if clicked_without_drag and len(self._selected_label_ids) > 1:
-            self.select_label(pressed_label_id)
-        self._reset_drag_state()
-        self._update_cursor(event.position().toPoint())
-        event.accept()
+        pos = event.position().toPoint()
+        notification = None
+        match self.state:
+            case InteractionState.DRAWING_LABEL:
+                bbox = self._drawing_area.rect()
+                self._drawing_area.hide()
+                class_id = self._current_class_id
+                if class_id is not None and min(bbox.width(), bbox.height()) >= self._min_box_size:
+                    item = self._create_label_item(class_id, bbox)
+                    self._label_items[self._next_id] = (class_id, item)
+                    self._next_id += 1
+                    notification = self.label_add_requested
 
-        if action == InteractionState.DRAWING_LABEL:
-            bbox = self._drawing_area.rect()
-            self._drawing_area.hide()
-            class_id = self._current_class_id
-            if (class_id is None or bbox.width() < self._min_box_size or bbox.height() < self._min_box_size):
-                return
-            item = self._create_label_item(class_id, bbox)
-            self._label_items[self._next_id] = (class_id, item)
-            self._next_id += 1
-            self.label_add_requested.emit(self.get_labels())
-        elif action == InteractionState.EDITING_LABEL:
-            changed = (
-                any(self._label_items[label_id][1].rect() != old_rect
-                    for label_id, old_rect in move_origins.items())
-                if resize_handle is None
-                else self._label_items[resize_handle[0]][1].rect() != origin
-            )
-            if changed:
-                self.label_updated.emit(self.get_labels())
+            case InteractionState.EDITING_LABEL if self._resize_handle is not None:
+                label_id, _ = self._resize_handle
+                if self._label_items[label_id][1].rect() != self._resize_origin:
+                    notification = self.label_updated
+
+            case InteractionState.EDITING_LABEL:
+                if (pos == self._last_pos and self._pressed_label_id is not None
+                        and len(self._selected_label_ids) > 1):
+                    self.select_label(self._pressed_label_id)
+                if any(self._label_items[i][1].rect() != origin for i, origin in self._move_origins.items()):
+                    notification = self.label_updated
+
+        self._reset_drag_state()
+        self._update_cursor(pos)
+        event.accept()
+        if notification is not None:
+            notification.emit(self.get_labels())
 
     def _reset_drag_state(self, cancel: bool = False) -> None:
         """드래그 상태를 끝냅니다. cancel이면 이동·크기 변경 전 박스를 복원하고 그리던 박스는 버립니다."""

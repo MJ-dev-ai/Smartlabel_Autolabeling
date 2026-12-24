@@ -1,7 +1,6 @@
 """재사용 가능한 라벨링 화면. 실행: python -m src.ui.main_ui"""
 
 import sys
-from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSize, Qt
 from PySide6.QtGui import QIcon, QPainter, QShortcut, QStandardItemModel
@@ -29,7 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from config.config import ICONS
+from config.config import APP_ICON, ICONS, STYLESHEET
 from src.ui.image_canvas import ImageCanvas
 
 
@@ -140,7 +139,7 @@ class MainUI(QWidget):
         super().__init__(parent)
         self.setObjectName("mainWgt")
         self.setWindowTitle("Smart Labeling")
-        self.setWindowIcon(QIcon(str(ICONS / "app.svg")))
+        self.setWindowIcon(QIcon(str(APP_ICON)))
         available = self.screen().availableGeometry()
         self.resize(
             min(1500, available.width() - 32), min(900, available.height() - 64)
@@ -278,9 +277,8 @@ class MainUI(QWidget):
                 continue
             first, *rest = name.split("_")
             obj.setObjectName(first + "".join(word.capitalize() for word in rest))
-        theme = Path(__file__).with_name("smartlabel.qss")
         self.setStyleSheet(
-            theme.read_text(encoding="utf-8").replace("ICON_DIR", ICONS.as_posix())
+            STYLESHEET.read_text(encoding="utf-8").replace("ICON_DIR", ICONS.as_posix())
         )
 
     def _build_controls(self) -> None:

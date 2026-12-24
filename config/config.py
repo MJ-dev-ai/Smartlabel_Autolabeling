@@ -15,6 +15,8 @@ CORE = SRC / "core"
 UI = SRC / "ui"
 ASSETS = ROOT / "assets"
 ICONS = ASSETS / "icons"
+APP_ICON = ICONS / "app.svg"
+STYLESHEET = UI / "smartlabel.qss"
 
 # Configuration Paths
 CONFIG = ROOT / "config"
@@ -28,6 +30,9 @@ IMAGE_EXTENSIONS = (
 EXTERNALS = ROOT / "externals"
 PET_DINO = EXTERNALS / "PET-DINO"
 RTDETR = EXTERNALS / "RT-DETRv4"
+
+PET_DINO_CONFIG = PET_DINO / "configs/pet_dino/pet_dino_swin-t_8xb4_12e_obj365.py"
+RTDETR_CONFIGS = RTDETR / "configs"
 
 # Model Paths
 MODELS = ASSETS / "model"
