@@ -1,8 +1,11 @@
-"""작성자: 장민규
-
+"""
 RT-DETRv4의 모델 호출, 학습, 검증 및 객체 검출 API입니다.
+
 설정은 RTDETRConfig가 관리하고 실행 객체는 RTDETRv4가 소유합니다.
+RTDETRConfig로부터 각 필요 객체를 생성해 학습, 검출, 시험을 수행합니다.
 동일 인스턴스의 학습·검증·검출은 순차 실행합니다.
+
+작성자: 장민규
 """
 from __future__ import annotations
 
@@ -12,7 +15,9 @@ from shutil import copyfile
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import asdict, is_dataclass
+from importlib import import_module
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import numpy as np
@@ -24,9 +29,17 @@ from torchvision.transforms import functional as TF
 from config.config import RTDETR
 from src.core.dataset_bank import LabelingDataset
 from src.core.logger import logger
-from src.model.rtdetr.build_config import RTDETRConfig, _import_engine_module
+from src.core.build_config import RTDETRConfig
 
 
+def _import_engine_module(module: str) -> ModuleType:
+    """요청한 RT-DETR 엔진 모듈을 가져옵니다. 설정 파일을 읽을 때는 엔진을 로드하지 않습니다."""
+    return import_module(f"externals.RT-DETRv4.engine.{module}")
+
+
+# ---------------------------------------------------------------------------
+# 설정 직렬화와 복원
+# ---------------------------------------------------------------------------
 def _serialize_config_value(value: Any) -> Any:
     """체크포인트에 저장할 설정을 weights_only로 읽을 수 있는 값으로 변환합니다."""
     if is_dataclass(value):
@@ -48,6 +61,9 @@ def _restore_config(target: Any, values: dict) -> None:
             setattr(target, key, deepcopy(value))
 
 
+# ---------------------------------------------------------------------------
+# RT-DETR 탐지기
+# ---------------------------------------------------------------------------
 class RTDETRv4(nn.Module):
     def __init__(
         self, config: RTDETRConfig | None = None,
@@ -92,6 +108,9 @@ class RTDETRv4(nn.Module):
         """검출 모델의 파라미터가 올라가 있는 장치를 반환합니다."""
         return next(self.model.parameters()).device
 
+    # ---------------------------------------------------------------------------
+    # 모델·손실 함수·데이터 로더 준비
+    # ---------------------------------------------------------------------------
     def prepare_model(self) -> None:
         """검출기를 생성합니다. Optimizer 생성 전 모델 구조를 확정합니다."""
         cfg = self.config
@@ -120,23 +139,6 @@ class RTDETRv4(nn.Module):
             rtv4.DFINETransformer(**asdict(cfg.student.decoder)),
         )
         self.model.train(self.training)
-
-    def train(self, mode: bool = True) -> RTDETRv4:
-        """PyTorch 모드를 전환하되 고정 Teacher는 항상 평가 모드를 유지합니다."""
-        super().train(mode)
-        if self.teacher is not None:
-            self.teacher.eval()
-        return self
-
-    def forward(
-        self, x: torch.Tensor, targets: list[dict] | None = None,
-        teacher_encoder_output: torch.Tensor | None = None,
-    ) -> dict[str, Any]:
-        """모델과 같은 장치의 RGB float BCHW Tensor를 받아 원시 출력을 반환합니다.
-
-        입력은 [0, 1] 범위이며 입력 변경·장치 이동·모드 전환을 하지 않습니다.
-        """
-        return self.model(x, targets=targets, teacher_encoder_output=teacher_encoder_output)
 
     def prepare_criterion(self) -> None:
         """학습 설정에 맞는 박스 매칭·손실 계산 객체가 없으면 생성해 모델 장치에 올립니다."""
@@ -195,73 +197,66 @@ class RTDETRv4(nn.Module):
         loader.shuffle = cfg.loader.shuffle
         setattr(self, name, loader)
 
-    @torch.inference_mode()
-    def predict(
-        self, images: Image.Image | list[Image.Image], confidence: float = 0.5,
-        use_ema: bool = True,
-    ) -> list[dict[str, torch.Tensor]]:
-        """PIL 이미지를 검출해 원본 픽셀 XYXY 박스·클래스·점수를 CPU로 반환합니다."""
-        if not 0 <= confidence <= 1:
-            raise ValueError('confidence는 0~1이어야 합니다.')
-        if isinstance(images, Image.Image):
-            images = [images]
-        if not images or not all(isinstance(image, Image.Image) for image in images):
-            raise ValueError('PIL 이미지 또는 비어 있지 않은 PIL 이미지 목록이 필요합니다.')
-        self.prepare_postprocessor()
-        size = self.config.student.encoder.eval_spatial_size
-        dtype = next(self.model.parameters()).dtype
-        inputs = torch.stack([
-            TF.to_tensor(TF.resize(image.convert('RGB'), size)) for image in images
-        ]).to(device=self.device, dtype=dtype)
-        sizes = torch.tensor([image.size for image in images], device=self.device)
-        previous_mode = self.training
-        self.eval()
-        try:
-            if use_ema and self.ema is not None:
-                self.ema.to(device=self.device, dtype=dtype)
-                outputs = self.ema.module(inputs)
-            else:
-                outputs = self(inputs)
-            results = self.postprocessor(outputs, sizes)
-            predictions = []
-            for result in results:
-                keep = result['scores'] >= confidence
-                predictions.append({key: value[keep].cpu() for key, value in result.items()})
-            return predictions
-        finally:
-            self.train(previous_mode)
+    # ---------------------------------------------------------------------------
+    # 모델 실행
+    # ---------------------------------------------------------------------------
+    def train(self, mode: bool = True) -> RTDETRv4:
+        """PyTorch 모드를 전환하되 고정 Teacher는 항상 평가 모드를 유지합니다."""
+        super().train(mode)
+        if self.teacher is not None:
+            self.teacher.eval()
+        return self
 
-    def val(
-        self, use_ema: bool = True,
-        should_stop: Callable[[], bool] | None = None,
+    def forward(
+        self, x: torch.Tensor, targets: list[dict] | None = None,
+        teacher_encoder_output: torch.Tensor | None = None,
     ) -> dict[str, Any]:
-        """검증 데이터를 평가하고 COCO AP·손실·정밀도·재현율을 반환합니다."""
-        self.prepare_criterion()
-        self.prepare_postprocessor()
-        self.prepare_loader('val')
-        if self.evaluator is None:
-            self.evaluator = _import_engine_module('data').CocoEvaluator(
-                self.val_loader.dataset.build_coco(self.config.student.decoder.num_classes),
-                **asdict(self.config.evaluator),
-            )
-        model = self.model
-        if use_ema and self.ema is not None:
-            self.ema.to(self.device)
-            model = self.ema.module
-        previous_mode = self.training
-        self.eval()
-        try:
-            stats, _ = _import_engine_module('solver.det_engine').evaluate(
-                model, self.criterion, self.postprocessor, self.val_loader,
-                self.evaluator, self.device,
-                conf_threshold=self.config.runtime.conf_threshold,
-                iou_threshold=self.config.runtime.iou_threshold,
-                should_stop=should_stop,
-                use_amp=self.config.amp.enabled and self.device.type == 'cuda',
-            )
-            return stats
-        finally:
-            self.train(previous_mode)
+        """모델과 같은 장치의 RGB float BCHW Tensor를 받아 원시 출력을 반환합니다.
+
+        입력은 [0, 1] 범위이며 입력 변경·장치 이동·모드 전환을 하지 않습니다.
+        """
+        return self.model(x, targets=targets, teacher_encoder_output=teacher_encoder_output)
+
+    # ---------------------------------------------------------------------------
+    # 학습과 검증
+    # ---------------------------------------------------------------------------
+    def start_training_round(
+        self, dataset_version: int, train_dataset: LabelingDataset, val_dataset: LabelingDataset,
+        *, output_dir: Path | None = None,
+    ) -> None:
+        """새 회차의 학습·검증 데이터와 버전을 등록하고 optimizer·로더·학습 이력을 초기화합니다.
+
+        모델과 Teacher는 유지합니다. output_dir 미지정 시 파일을 저장하지 않으며,
+        모델 구조를 바꾸려면 새 인스턴스가 필요합니다."""
+        if type(dataset_version) is not int or dataset_version < 0:
+            raise ValueError('데이터 버전은 0 이상의 정수여야 합니다.')
+        self.train_dataset = train_dataset
+        self.val_dataset = val_dataset
+        self.config.runtime.dataset_version = dataset_version
+        self.config.runtime.output_dir = output_dir
+        for name in ('optimizer', 'scheduler', 'scaler', 'ema', 'criterion',
+                     'train_loader', 'val_loader', 'evaluator'):
+            setattr(self, name, None)
+        self._pending_validation = None
+        self._interrupted = False
+        self.last_epoch = -1
+        self.best_score = float('-inf')
+        self._inference_weights = None
+
+    def reuse_for_training(self, config: RTDETRConfig, weights: Path) -> bool:
+        """구조가 같은 이전 모델만 재사용하고 선택한 가중치와 새 설정을 적용합니다."""
+        current, requested = asdict(self.config.student), asdict(config.student)
+        for student in (current, requested):
+            student['backbone'].pop('pretrained', None)
+        if (current != requested or self.config.classes != config.classes
+                or self.config.common.use_teacher != config.common.use_teacher
+                or self.config.common.teacher_type != config.common.teacher_type
+                or self.config.teacher != config.teacher):
+            return False
+        self.prepare_inference(weights)
+        self.config = deepcopy(config)
+        self.postprocessor = None
+        return True
 
     def fit(
         self, *, resume: Path | None = None,
@@ -354,6 +349,8 @@ class RTDETRv4(nn.Module):
             final_epoch = epoch + 1 == cfg.scheduler.total_epochs
             validate = (epoch + 1) % cfg.runtime.validation_freq == 0 or final_epoch
             metrics = self.val(should_stop=should_stop) if validate else None
+            if should_stop is not None and should_stop():
+                raise InterruptedError('학습이 취소되었습니다.')
             score = metrics['coco_eval_bbox'][0] if metrics is not None else self.best_score
             improved = metrics is not None and score > self.best_score
             previous_epoch, previous_best = self.last_epoch, self.best_score
@@ -389,65 +386,6 @@ class RTDETRv4(nn.Module):
                 progress(epoch + 1, cfg.scheduler.total_epochs)
         return history
 
-    def start_training_round(
-        self, dataset_version: int, train_dataset: LabelingDataset, val_dataset: LabelingDataset,
-        *, output_dir: Path | None = None,
-    ) -> None:
-        """새 회차의 학습·검증 데이터와 버전을 등록하고 optimizer·로더·학습 이력을 초기화합니다.
-
-        모델과 Teacher는 유지합니다. output_dir 미지정 시 파일을 저장하지 않으며,
-        모델 구조를 바꾸려면 새 인스턴스가 필요합니다."""
-        if type(dataset_version) is not int or dataset_version < 0:
-            raise ValueError('데이터 버전은 0 이상의 정수여야 합니다.')
-        self.train_dataset = train_dataset
-        self.val_dataset = val_dataset
-        self.config.runtime.dataset_version = dataset_version
-        self.config.runtime.output_dir = output_dir
-        for name in ('optimizer', 'scheduler', 'scaler', 'ema', 'criterion',
-                     'train_loader', 'val_loader', 'evaluator'):
-            setattr(self, name, None)
-        self._pending_validation = None
-        self._interrupted = False
-        self.last_epoch = -1
-        self.best_score = float('-inf')
-        self._inference_weights = None
-
-    def reuse_for_training(self, config: RTDETRConfig, weights: Path) -> bool:
-        """구조가 같은 이전 모델만 재사용하고 선택한 가중치와 새 설정을 적용합니다."""
-        current, requested = asdict(self.config.student), asdict(config.student)
-        for student in (current, requested):
-            student['backbone'].pop('pretrained', None)
-        if (current != requested or self.config.classes != config.classes
-                or self.config.common.use_teacher != config.common.use_teacher
-                or self.config.common.teacher_type != config.common.teacher_type
-                or self.config.teacher != config.teacher):
-            return False
-        self.prepare_inference(weights)
-        self.config = deepcopy(config)
-        self.postprocessor = None
-        return True
-
-    def prepare_inference(self, weights: Path) -> None:
-        """선택한 가중치를 적용하고 학습 자원을 정리합니다. 같은 파일은 재로드하지 않습니다."""
-        path = Path(weights).resolve()
-        stat = path.stat()
-        identity = (path, stat.st_mtime_ns, stat.st_size)
-        if self._inference_weights == identity:
-            return
-        self.optimizer = self.scheduler = self.scaler = None
-        self.load_weights(path)
-        self.ema = None
-        self._inference_weights = identity
-        self.eval()
-
-    def _data_signature(self, refresh: bool = False) -> dict[str, str] | None:
-        """준비한 Dataset 스냅샷의 이미지·라벨·분할 식별 정보를 반환합니다."""
-        if self.train_loader is None or self.val_loader is None:
-            return None
-        datasets = {name: getattr(self, f'{name}_loader').dataset for name in ('train', 'val')}
-        return {name: data.fingerprint() if refresh else data.signature
-                for name, data in datasets.items()}
-
     def update_distillation(self, epoch: int, gradients: list[float]) -> None:
         """관측한 encoder gradient 비율로 다음 epoch의 증류 가중치를 조정합니다."""
         params = self.criterion.distill_adaptive_params
@@ -468,6 +406,95 @@ class RTDETRv4(nn.Module):
                 weight *= min(10, max(0.1, ratio))
         self.criterion.weight_dict['loss_distill'] = weight
 
+    def val(
+        self, use_ema: bool = True,
+        should_stop: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
+        """검증 데이터를 평가하고 COCO AP·손실·정밀도·재현율을 반환합니다."""
+        self.prepare_criterion()
+        self.prepare_postprocessor()
+        self.prepare_loader('val')
+        if self.evaluator is None:
+            self.evaluator = _import_engine_module('data').CocoEvaluator(
+                self.val_loader.dataset.build_coco(self.config.student.decoder.num_classes),
+                **asdict(self.config.evaluator),
+            )
+        model = self.model
+        if use_ema and self.ema is not None:
+            self.ema.to(self.device)
+            model = self.ema.module
+        previous_mode = self.training
+        self.eval()
+        try:
+            stats, _ = _import_engine_module('solver.det_engine').evaluate(
+                model, self.criterion, self.postprocessor, self.val_loader,
+                self.evaluator, self.device,
+                conf_threshold=self.config.runtime.conf_threshold,
+                iou_threshold=self.config.runtime.iou_threshold,
+                should_stop=should_stop,
+                use_amp=self.config.amp.enabled and self.device.type == 'cuda',
+            )
+            return stats
+        finally:
+            self.train(previous_mode)
+
+    # ---------------------------------------------------------------------------
+    # 추론
+    # ---------------------------------------------------------------------------
+    def prepare_inference(self, weights: Path) -> None:
+        """선택한 가중치를 적용하고 학습 자원을 정리합니다. 같은 파일은 재로드하지 않습니다."""
+        path = Path(weights).resolve()
+        stat = path.stat()
+        identity = (path, stat.st_mtime_ns, stat.st_size)
+        if self._inference_weights == identity:
+            return
+        self.optimizer = self.scheduler = self.scaler = None
+        self.load_weights(path)
+        self.ema = self.criterion = self.evaluator = self.teacher = None
+        self.train_loader = self.val_loader = None
+        self.train_dataset = self.val_dataset = None
+        self._inference_weights = identity
+        self.eval()
+
+    @torch.inference_mode()
+    def predict(
+        self, images: Image.Image | list[Image.Image], confidence: float = 0.5,
+        use_ema: bool = True,
+    ) -> list[dict[str, torch.Tensor]]:
+        """PIL 이미지를 검출해 원본 픽셀 XYXY 박스·클래스·점수를 CPU로 반환합니다."""
+        if not 0 <= confidence <= 1:
+            raise ValueError('confidence는 0~1이어야 합니다.')
+        if isinstance(images, Image.Image):
+            images = [images]
+        if not images or not all(isinstance(image, Image.Image) for image in images):
+            raise ValueError('PIL 이미지 또는 비어 있지 않은 PIL 이미지 목록이 필요합니다.')
+        self.prepare_postprocessor()
+        size = self.config.student.encoder.eval_spatial_size
+        dtype = next(self.model.parameters()).dtype
+        inputs = torch.stack([
+            TF.to_tensor(TF.resize(image.convert('RGB'), size)) for image in images
+        ]).to(device=self.device, dtype=dtype)
+        sizes = torch.tensor([image.size for image in images], device=self.device)
+        previous_mode = self.training
+        self.eval()
+        try:
+            if use_ema and self.ema is not None:
+                self.ema.to(device=self.device, dtype=dtype)
+                outputs = self.ema.module(inputs)
+            else:
+                outputs = self(inputs)
+            results = self.postprocessor(outputs, sizes)
+            predictions = []
+            for result in results:
+                keep = result['scores'] >= confidence
+                predictions.append({key: value[keep].cpu() for key, value in result.items()})
+            return predictions
+        finally:
+            self.train(previous_mode)
+
+    # ---------------------------------------------------------------------------
+    # 가중치와 체크포인트
+    # ---------------------------------------------------------------------------
     def load_weights(self, path: Path, strict: bool = True, use_ema: bool = True) -> None:
         """검출 가중치를 로드합니다. strict=False는 이름·shape가 맞는 항목만 적용합니다."""
         if self.optimizer is not None:
@@ -489,34 +516,31 @@ class RTDETRv4(nn.Module):
             state = matched
         self.model.load_state_dict(state, strict=strict)
 
-    def save_checkpoint(self, path: Path) -> None:
-        """모델 구성·가중치·학습 상태·난수 상태를 저장합니다. Teacher 가중치는 제외합니다."""
-        if self._interrupted or self._pending_validation is not None:
-            raise RuntimeError('미완료 학습 상태는 체크포인트로 저장할 수 없습니다.')
-        config = {key: _serialize_config_value(value) for key, value in vars(self.config).items()}
-        numpy_state = np.random.get_state()
-        state = dict(
-            config=config, model=self.model.state_dict(),
-            epoch=self.last_epoch, best_score=self.best_score,
-            data_signature=self._data_signature(),
-            optimizer=self.optimizer.state_dict() if self.optimizer is not None else None,
-            ema=self.ema.state_dict() if self.ema is not None else None,
-            ema_before_start=self.ema.before_start if self.ema is not None else None,
-            scaler=self.scaler.state_dict() if self.scaler is not None else None,
-            criterion_weights=self.criterion.weight_dict if self.criterion is not None else None,
-            batches=len(self.train_loader) if self.train_loader is not None else None,
-            torch_rng=torch.get_rng_state(), python_rng=random.getstate(),
-            numpy_rng=(numpy_state[0], numpy_state[1].tolist(), *numpy_state[2:]),
-            cuda_rng=torch.cuda.get_rng_state_all() if self.device.type == 'cuda' else None,
+    @classmethod
+    def from_checkpoint(
+        cls, path: Path, device: str | torch.device | None = None, use_ema: bool = True,
+    ) -> RTDETRv4:
+        """저장된 모델 설정으로 객체를 생성하고 검출용 가중치를 복원합니다."""
+        state = torch.load(path, map_location='cpu', weights_only=True)
+        cfg = RTDETRConfig().build_default_config()
+        _restore_config(cfg, state['config'])
+        weights, pretrained = cfg.common.weights, cfg.student.backbone.get('pretrained')
+        cfg.common.weights = None
+        if pretrained is not None:
+            cfg.student.backbone['pretrained'] = False
+        instance = cls(cfg, device=device)
+        instance.config.common.weights = weights
+        if pretrained is not None:
+            instance.config.student.backbone['pretrained'] = pretrained
+        instance.model.load_state_dict(
+            state['ema']['module'] if use_ema and state['ema'] is not None else state['model']
         )
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(path.suffix + '.tmp')
-        try:
-            torch.save(state, temporary)
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        path = Path(path).resolve()
+        stat = path.stat()
+        if use_ema:
+            instance._inference_weights = (path, stat.st_mtime_ns, stat.st_size)
+        instance.eval()
+        return instance
 
     def load_checkpoint(self, path: Path) -> None:
         """fit에서 준비한 객체에 학습 상태를 복원합니다. 설정이 다르면 실패합니다."""
@@ -550,28 +574,39 @@ class RTDETRv4(nn.Module):
         if self.device.type == 'cuda' and state['cuda_rng'] is not None:
             torch.cuda.set_rng_state_all(state['cuda_rng'])
 
-    @classmethod
-    def from_checkpoint(
-        cls, path: Path, device: str | torch.device | None = None, use_ema: bool = True,
-    ) -> RTDETRv4:
-        """저장된 모델 설정으로 객체를 생성하고 검출용 가중치를 복원합니다."""
-        state = torch.load(path, map_location='cpu', weights_only=True)
-        cfg = RTDETRConfig().build_default_config()
-        _restore_config(cfg, state['config'])
-        weights, pretrained = cfg.common.weights, cfg.student.backbone.get('pretrained')
-        cfg.common.weights = None
-        if pretrained is not None:
-            cfg.student.backbone['pretrained'] = False
-        instance = cls(cfg, device=device)
-        instance.config.common.weights = weights
-        if pretrained is not None:
-            instance.config.student.backbone['pretrained'] = pretrained
-        instance.model.load_state_dict(
-            state['ema']['module'] if use_ema and state['ema'] is not None else state['model']
+    def save_checkpoint(self, path: Path) -> None:
+        """모델 구성·가중치·학습 상태·난수 상태를 저장합니다. Teacher 가중치는 제외합니다."""
+        if self._interrupted or self._pending_validation is not None:
+            raise RuntimeError('미완료 학습 상태는 체크포인트로 저장할 수 없습니다.')
+        config = {key: _serialize_config_value(value) for key, value in vars(self.config).items()}
+        numpy_state = np.random.get_state()
+        state = dict(
+            config=config, model=self.model.state_dict(),
+            epoch=self.last_epoch, best_score=self.best_score,
+            data_signature=self._data_signature(),
+            optimizer=self.optimizer.state_dict() if self.optimizer is not None else None,
+            ema=self.ema.state_dict() if self.ema is not None else None,
+            ema_before_start=self.ema.before_start if self.ema is not None else None,
+            scaler=self.scaler.state_dict() if self.scaler is not None else None,
+            criterion_weights=self.criterion.weight_dict if self.criterion is not None else None,
+            batches=len(self.train_loader) if self.train_loader is not None else None,
+            torch_rng=torch.get_rng_state(), python_rng=random.getstate(),
+            numpy_rng=(numpy_state[0], numpy_state[1].tolist(), *numpy_state[2:]),
+            cuda_rng=torch.cuda.get_rng_state_all() if self.device.type == 'cuda' else None,
         )
-        path = Path(path).resolve()
-        stat = path.stat()
-        if use_ema:
-            instance._inference_weights = (path, stat.st_mtime_ns, stat.st_size)
-        instance.eval()
-        return instance
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(path.suffix + '.tmp')
+        try:
+            torch.save(state, temporary)
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def _data_signature(self, refresh: bool = False) -> dict[str, str] | None:
+        """준비한 Dataset 스냅샷의 이미지·라벨·분할 식별 정보를 반환합니다."""
+        if self.train_loader is None or self.val_loader is None:
+            return None
+        datasets = {name: getattr(self, f'{name}_loader').dataset for name in ('train', 'val')}
+        return {name: data.fingerprint() if refresh else data.signature
+                for name, data in datasets.items()}

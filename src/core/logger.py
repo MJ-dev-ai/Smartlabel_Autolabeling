@@ -1,6 +1,4 @@
 """
-작성자: 장민규
-
 라벨링 툴 전용 커스텀 로거입니다.
 
 로거 생성 시점의 한국 표준시(KST)를 기준으로 날짜별 폴더(yy_mm_dd)를 생성하고,
@@ -11,6 +9,8 @@
 
 로그 파일의 용량이 설정된 최대 크기에 도달하면 자동으로 파일을 교체하며,
 기존 로그는 지정된 개수만큼 백업합니다.
+
+작성자: 장민규
 """
 import logging
 from logging.handlers import RotatingFileHandler

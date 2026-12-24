@@ -15,29 +15,27 @@ async function figure(name, source, view, boxes, title) {
   const [x, y, width, height] = view;
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${x} ${y} ${width} ${height}" role="img">
     <title>${title}</title>
-    <image width="1502" height="932" href="${await image(source)}"/>
-    ${boxes.map(args => box(...args)).join('\n')}
+    <image width="1536" height="960" href="${await image(source)}"/>
+${boxes.map(args => box(...args)).join('\n')}
   </svg>`;
   await writeFile(new URL(name, root), svg);
 }
-await figure('overview.svg', 'review.png', [0, 0, 1502, 932], [
-  [9, 76, 1482, 40, 1, 12, 43], [9, 132, 280, 573, 2, 265, 135], [303, 132, 768, 635, 3, 310, 140],
-  [1085, 132, 405, 751, 4, 1458, 135], [555, 780, 266, 102, 5], [9, 709, 280, 179, 6, 305, 712],
-], 'Actual RT-DETRv4 review screen: toolbar, controls, canvas, explorer, review actions and results');
-await figure('canvas-controls.svg', 'canvas-menu.png', [760, 620, 290, 265], [
-  [883, 652, 68, 210, 1, 850, 652], [895, 734, 125, 87, 2, 1025, 734],
-], 'Selected Scratch box with resize handles and the actual class-change and delete context menu');
-await figure('explorer-controls.svg', 'workspace.png', [1058, 130, 439, 756], [
-  [1091, 167, 395, 71, 1], [1091, 287, 395, 81, 2],
-  [1091, 374, 395, 79, 3], [1091, 456, 395, 383, 4], [1091, 842, 395, 38, 5],
-], 'Labeling and File Explorer: class, folders, search and filter, counts and rescan');
-
-await figure('ratio-setting.svg', 'ratio-dialog.png', [595, 365, 295, 185], [
-  [617, 455, 248, 35, 1, 596, 455],
-], 'Actual 3.0 percent image ratio setting');
-await figure('progress-detail.svg', 'autolabel-progress.png', [4, 704, 292, 188], [
-  [10, 710, 279, 137, 1, 269, 854],
-], 'Actual in-progress result: 10 of 87 images and 14 candidates');
-await figure('result-detail.svg', 'autolabel-result.png', [4, 704, 292, 188], [
-  [10, 710, 279, 137, 1, 269, 854],
-], 'Actual completed result: 87 of 87 images and 134 candidates');
+await figure('overview.svg', 'review.png', [0, 0, 1536, 960], [
+  [10, 48, 1516, 32, 1, 12, 19], [10, 101, 300, 631, 2, 278, 75],
+  [314, 163, 888, 636, 3, 319, 169], [1206, 101, 320, 815, 4, 1495, 75],
+  [314, 805, 888, 111, 5, 319, 811], [7, 732, 298, 187, 6, 308, 738],
+], '후보 검수 화면과 주요 조작 영역');
+await figure('canvas-controls.svg', 'canvas-menu.png', [671, 435, 328, 521], [
+  [703, 516, 110, 91, 1, 674, 516], [811, 471, 160, 465, 2, 812, 443],
+], '선택한 박스의 크기 조절 핸들과 클래스 변경·삭제 메뉴');
+await figure('explorer-controls.svg', 'workspace.png', [1192, 101, 340, 815], [
+  [1222, 143, 296, 32, 1, 1194, 146], [1222, 544, 296, 32, 2, 1194, 547],
+  [1222, 584, 296, 32, 3, 1194, 587], [1222, 624, 296, 217, 4, 1194, 626],
+  [1222, 874, 296, 32, 5, 1194, 877],
+], '클래스 선택, 이미지 효과, 파일 탐색과 내보내기');
+await figure('ratio-setting.svg', 'ratio-dialog.png', [619, 406, 298, 148], [],
+  '오토라벨링 비율 설정 대화상자의 기본값 3.0%');
+await figure('progress-detail.svg', 'autolabel-progress.png', [7, 732, 298, 187], [],
+  '후보 생성 진행 예시 · 7장 중 3장 처리');
+await figure('result-detail.svg', 'autolabel-result.png', [7, 732, 298, 187], [],
+  '후보 생성 완료 예시 · 7장 처리, 검수 대기 라벨 7개');

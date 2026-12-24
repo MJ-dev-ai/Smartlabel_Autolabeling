@@ -1,67 +1,123 @@
-"""
-작성자: 장민규
-
-RT-DETRv4의 학습, 검증 및 추론에 필요한 Config 객체를 생성합니다.
-Config 객체는 다음 구성 요소를 생성하고 초기화하는 데 필요한 파라미터를 관리합니다.
-
-검출 모델 (Student)
-    RT-DETRv4 검출 모델을 구성하기 위한 파라미터입니다.
-    Backbone, HybridEncoder, DFINETransformer 및 RTv4의 모델 구조와 관련된
-    파라미터를 포함합니다.
-
-손실 함수 (Criterion)
-    학습 시 예측 결과와 정답 간의 손실을 계산하기 위한 파라미터입니다.
-    HungarianMatcher의 매칭 비용과 RTv4Criterion의 손실 함수 종류,
-    손실별 가중치 및 지식 증류 관련 파라미터를 포함합니다.
-
-옵티마이저 (Optimizer)
-    모델의 가중치를 최적화하기 위한 파라미터입니다.
-    옵티마이저 종류, 학습률, 가중치 감쇠 및 모델 구성 요소별
-    파라미터 그룹 설정을 포함합니다.
-
-학습률 스케줄러 (LR Scheduler)
-    학습 진행 상태에 따라 학습률을 조절하기 위한 파라미터입니다.
-    전체 학습 횟수, Warmup 구간, 학습률 유지 구간 및 감쇠 설정을 포함합니다.
-
-Teacher 모델
-    지식 증류를 통해 검출 모델의 특징 추출 성능을 향상하기 위한 파라미터입니다.
-    Teacher 모델의 종류, 가중치 경로, 입력 정규화 및 특징 맵 관련 설정을 포함합니다.
-
-데이터셋 및 데이터로더 (Dataset / DataLoader)
-    학습 및 검증 데이터를 구성하고 공급하기 위한 파라미터입니다.
-    데이터셋 경로, 배치 크기, 데이터 전처리 및 증강, 데이터 로딩 관련 설정을 포함합니다.
-
-학습 보조 객체 (EMA / AMP)
-    학습 안정성과 연산 효율을 향상하기 위한 파라미터입니다.
-    ModelEMA 및 GradScaler의 사용 여부와 세부 설정을 포함합니다.
-
-후처리 (PostProcessor)
-    검출 모델의 출력을 최종 검출 결과로 변환하기 위한 파라미터입니다.
-    클래스 개수, 최대 검출 후보 수 및 클래스 ID 변환 관련 설정을 포함합니다.
-
-평가 (Evaluator)
-    검출 모델의 성능을 평가하기 위한 파라미터입니다.
-    평가 지표의 종류와 Precision 및 Recall 계산에 필요한
-    Confidence, IoU 임계값 등의 설정을 포함합니다.
-"""
+"""프로젝트 설정과 PET-DINO·RT-DETR 모델 설정을 구성합니다."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from importlib import import_module
 from pathlib import Path
-from types import ModuleType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from config.config import RTDETR
+from config.config import PET_DINO, PET_DINO_BERT, PET_DINO_WEIGHTS, RTDETR
+
+if TYPE_CHECKING:
+    from mmengine.config import Config
 
 
-def _import_engine_module(module: str) -> ModuleType:
-    """요청한 RT-DETR 엔진 모듈을 가져옵니다. 설정 파일을 읽을 때는 엔진을 로드하지 않습니다."""
-    return import_module(f"externals.RT-DETRv4.engine.{module}")
+# ---------------------------------------------------------------------------
+# 프로젝트 설정 읽기
+# ---------------------------------------------------------------------------
+def load_project(path: Path) -> tuple[str, list[str], dict, dict]:
+    """프로젝트 이름, 클래스, 콤보 선택지와 화질 보정 설정을 읽는다."""
+    with path.open(encoding="utf-8-sig") as file:
+        project = yaml.safe_load(file)
+    if not isinstance(project, dict):
+        raise ValueError("프로젝트 YAML 형식을 확인하세요.")
+    name = project.get("project")
+    count = project.get("num_classes")
+    classes = project.get("classes")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("프로젝트 이름을 확인하세요.")
+    if (type(count) is not int or count < 1 or not isinstance(classes, (dict, list))
+            or len(classes) != count):
+        raise ValueError("num_classes와 classes의 개수를 확인하세요.")
+    if isinstance(classes, dict):
+        if any(type(i) is not int or not 0 <= i < count for i in classes):
+            raise ValueError("클래스 ID는 0부터 연속으로 지정하세요.")
+        classes = [classes[i] for i in range(count)]
+    if not all(isinstance(item, str) and item.strip() for item in classes):
+        raise ValueError("클래스 이름을 확인하세요.")
+    combos = project.get("combos", {})
+    if not isinstance(combos, dict):
+        raise ValueError("combos 형식을 확인하세요.")
+    combos.pop("generation", None)  # 이전 프로젝트의 수동 생성 기준은 사용하지 않는다.
+    effects = project.get("effects", {})
+    if effects is None:
+        effects = {}
+    if not isinstance(effects, dict):
+        raise ValueError("effects 형식을 확인하세요.")
+    return name, classes, combos, effects
 
 
+def update_combos(combos: dict) -> dict:
+    """프로젝트에 지정한 순서로 콤보박스 값과 표시명을 구성한다."""
+    choices = {}
+    for key in ("model", "training_mode", "image_size"):
+        section = combos.get(key)
+        if not isinstance(section, dict):
+            raise ValueError(f"combos.{key} 설정이 필요합니다.")
+        options = section.get("options")
+        if isinstance(options, list):
+            if not all(type(v) in (str, int) for v in options) or len(set(options)) != len(options):
+                raise ValueError(f"combos.{key} 선택지를 확인하세요.")
+            options = {v: f"{v} × {v}" if key == "image_size" else str(v) for v in options}
+        if not isinstance(options, dict) or not options or not all(
+            isinstance(text, str) and text.strip() for text in options.values()
+        ):
+            raise ValueError(f"combos.{key}.options 형식을 확인하세요.")
+        if key == "image_size":
+            if not all(type(v) is int and v > 0 and v % 32 == 0 for v in options):
+                raise ValueError("입력 해상도는 양의 32 배수로 지정하세요.")
+        elif not all(isinstance(v, str) and v.strip() for v in options):
+            raise ValueError(f"combos.{key} 선택값은 문자열이어야 합니다.")
+        if section.get("default") not in options:
+            raise ValueError(f"combos.{key}.default가 선택지에 없습니다.")
+        choices[key] = options
+    return choices
+
+
+# ---------------------------------------------------------------------------
+# PET-DINO 추론 설정
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class PETDINOConfig:
+    weights: Path = PET_DINO_WEIGHTS
+    bert_path: Path = PET_DINO_BERT
+    config: Path = PET_DINO / "configs/pet_dino/pet_dino_swin-t_8xb4_12e_obj365.py"
+
+    def validate(self) -> None:
+        """추론에 필요한 설정 파일, 체크포인트와 BERT 리소스를 확인합니다."""
+        for path in (self.weights, self.config):
+            if not Path(path).is_file():
+                raise FileNotFoundError(path)
+        if not Path(self.bert_path).is_dir():
+            raise FileNotFoundError(self.bert_path)
+        bert_path = Path(self.bert_path).resolve()
+        if not (bert_path / 'config.json').is_file():
+            raise FileNotFoundError(bert_path / 'config.json')
+        if not any((bert_path / name).is_file() for name in ('vocab.txt', 'tokenizer.json')):
+            raise FileNotFoundError(f'BERT 토크나이저 파일이 없습니다: {bert_path}')
+        if not any((bert_path / name).is_file() for name in (
+            'model.safetensors', 'pytorch_model.bin',
+            'model.safetensors.index.json', 'pytorch_model.bin.index.json',
+        )):
+            raise FileNotFoundError(f'BERT 가중치 파일이 없습니다: {bert_path}')
+
+    def build(self) -> "Config":
+        """공식 설정 파일을 읽고 시각 프롬프트 추론에 필요한 값을 적용합니다."""
+        from mmengine.config import Config
+
+        cfg = Config.fromfile(str(self.config))
+        cfg.model.backbone.init_cfg = None  # 전체 체크포인트에서 복원합니다.
+        cfg.model.language_model.name = str(self.bert_path.resolve())
+        # 참조 이미지로 추론하므로 학습용 클래스 메모리와 Objects365 라벨 맵은 불필요합니다.
+        cfg.model.memory_bank = {}
+        cfg.visualizer.vis_backends = []  # 표시는 앱에서 담당합니다.
+        return cfg
+
+
+# ---------------------------------------------------------------------------
+# RT-DETR 모델 구성
+# ---------------------------------------------------------------------------
 @dataclass
 class CommonConfig:
     """생성자와 별개로 실행 시 선택하는 항목입니다."""
@@ -135,6 +191,9 @@ class StudentConfig:
     decoder: DecoderConfig
 
 
+# ---------------------------------------------------------------------------
+# 손실 함수와 학습 스케줄
+# ---------------------------------------------------------------------------
 @dataclass
 class MatcherConfig:
     weight_dict: dict[str, float]
@@ -172,6 +231,9 @@ class SchedulerConfig:
     scheduler_type: str = "cosine"
 
 
+# ---------------------------------------------------------------------------
+# 학습 데이터 구성
+# ---------------------------------------------------------------------------
 @dataclass
 class DataLoaderConfig:
     batch_size: int
@@ -209,6 +271,9 @@ class DataConfig:
     collate: CollateConfig
 
 
+# ---------------------------------------------------------------------------
+# 학습·평가 실행 옵션
+# ---------------------------------------------------------------------------
 @dataclass
 class EMAConfig:
     decay: float
@@ -252,8 +317,57 @@ class RuntimeConfig:
     validation_freq: int = 10
 
 
+# ---------------------------------------------------------------------------
+# RT-DETR 설정 생성
+# ---------------------------------------------------------------------------
 class RTDETRConfig:
-    """빌드 함수를 명시적으로 호출하여 Default, Fast, Accurate 설정을 구성합니다."""
+    """빌드 함수를 명시적으로 호출하여 Default, Fast, Accurate 설정을 구성합니다.
+
+    작성자: 장민규
+
+    RT-DETRv4의 학습, 검증 및 추론에 필요한 Config 객체를 생성합니다.
+    Config 객체는 다음 구성 요소를 생성하고 초기화하는 데 필요한 파라미터를 관리합니다.
+
+    검출 모델 (Student)
+        RT-DETRv4 검출 모델을 구성하기 위한 파라미터입니다.
+        Backbone, HybridEncoder, DFINETransformer 및 RTv4의 모델 구조와 관련된
+        파라미터를 포함합니다.
+
+    손실 함수 (Criterion)
+        학습 시 예측 결과와 정답 간의 손실을 계산하기 위한 파라미터입니다.
+        HungarianMatcher의 매칭 비용과 RTv4Criterion의 손실 함수 종류,
+        손실별 가중치 및 지식 증류 관련 파라미터를 포함합니다.
+
+    옵티마이저 (Optimizer)
+        모델의 가중치를 최적화하기 위한 파라미터입니다.
+        옵티마이저 종류, 학습률, 가중치 감쇠 및 모델 구성 요소별
+        파라미터 그룹 설정을 포함합니다.
+
+    학습률 스케줄러 (LR Scheduler)
+        학습 진행 상태에 따라 학습률을 조절하기 위한 파라미터입니다.
+        전체 학습 횟수, Warmup 구간, 학습률 유지 구간 및 감쇠 설정을 포함합니다.
+
+    Teacher 모델
+        지식 증류를 통해 검출 모델의 특징 추출 성능을 향상하기 위한 파라미터입니다.
+        Teacher 모델의 종류, 가중치 경로, 입력 정규화 및 특징 맵 관련 설정을 포함합니다.
+
+    데이터셋 및 데이터로더 (Dataset / DataLoader)
+        학습 및 검증 데이터를 구성하고 공급하기 위한 파라미터입니다.
+        데이터셋 경로, 배치 크기, 데이터 전처리 및 증강, 데이터 로딩 관련 설정을 포함합니다.
+
+    학습 보조 객체 (EMA / AMP)
+        학습 안정성과 연산 효율을 향상하기 위한 파라미터입니다.
+        ModelEMA 및 GradScaler의 사용 여부와 세부 설정을 포함합니다.
+
+    후처리 (PostProcessor)
+        검출 모델의 출력을 최종 검출 결과로 변환하기 위한 파라미터입니다.
+        클래스 개수, 최대 검출 후보 수 및 클래스 ID 변환 관련 설정을 포함합니다.
+
+    평가 (Evaluator)
+        검출 모델의 성능을 평가하기 위한 파라미터입니다.
+        평가 지표의 종류와 Precision 및 Recall 계산에 필요한
+        Confidence, IoU 임계값 등의 설정을 포함합니다.
+    """
 
     @classmethod
     def from_selection(
@@ -293,33 +407,6 @@ class RTDETRConfig:
                 elif op["type"] == "Mosaic":
                     op["output_size"] = imgsz // 2
         return cfg
-
-    def build_fast_config(self, path: Path | None = None) -> RTDETRConfig:
-        """현재 Config에 기본 설정을 채운 뒤 Fast YAML의 모델 구조를 적용하고 자신을 반환합니다."""
-        self.build_default_config(path)
-        with (RTDETR / "configs/fast.yml").open(encoding="utf-8") as file:
-            cfg = yaml.safe_load(file)
-        self.student.backbone_type = cfg["RTv4"]["backbone"]
-        self.student.backbone.update(cfg["HGNetv2"])
-        self.student.encoder = replace(self.student.encoder, **cfg["HybridEncoder"])
-        self.student.decoder = replace(self.student.decoder, **cfg["DFINETransformer"])
-        return self
-
-    def build_accurate_config(self, path: Path | None = None) -> RTDETRConfig:
-        """현재 Config에 기본 설정을 채운 뒤 Accurate YAML의 모델·증류 설정을 적용하고 자신을 반환합니다."""
-        self.build_default_config(path)
-        with (RTDETR / "configs/accurate.yml").open(encoding="utf-8") as file:
-            cfg = yaml.safe_load(file)
-        self.student.backbone_type = cfg["RTv4"]["backbone"]
-        self.student.backbone.update(cfg["HGNetv2"])
-        self.student.encoder = replace(self.student.encoder, **cfg["HybridEncoder"])
-        self.student.decoder = replace(self.student.decoder, **cfg["DFINETransformer"])
-        self.criterion.weight_dict.update(cfg["RTv4Criterion"]["weight_dict"])
-        if self.criterion.distill_adaptive_params is not None:
-            self.criterion.distill_adaptive_params.update(
-                cfg["RTv4Criterion"]["distill_adaptive_params"]
-            )
-        return self
 
     def build_default_config(self, path: Path | None = None) -> RTDETRConfig:
         """기본 YAML과 추가 설정 파일을 읽어 현재 Config의 항목을 채우고 자신을 반환합니다."""
@@ -434,4 +521,31 @@ class RTDETRConfig:
             validation_ratio=cfg.get("validation_ratio", 0.2),
             validation_freq=cfg.get("validation_freq", 10),
         )
+        return self
+
+    def build_fast_config(self, path: Path | None = None) -> RTDETRConfig:
+        """현재 Config에 기본 설정을 채운 뒤 Fast YAML의 모델 구조를 적용하고 자신을 반환합니다."""
+        self.build_default_config(path)
+        with (RTDETR / "configs/fast.yml").open(encoding="utf-8") as file:
+            cfg = yaml.safe_load(file)
+        self.student.backbone_type = cfg["RTv4"]["backbone"]
+        self.student.backbone.update(cfg["HGNetv2"])
+        self.student.encoder = replace(self.student.encoder, **cfg["HybridEncoder"])
+        self.student.decoder = replace(self.student.decoder, **cfg["DFINETransformer"])
+        return self
+
+    def build_accurate_config(self, path: Path | None = None) -> RTDETRConfig:
+        """현재 Config에 기본 설정을 채운 뒤 Accurate YAML의 모델·증류 설정을 적용하고 자신을 반환합니다."""
+        self.build_default_config(path)
+        with (RTDETR / "configs/accurate.yml").open(encoding="utf-8") as file:
+            cfg = yaml.safe_load(file)
+        self.student.backbone_type = cfg["RTv4"]["backbone"]
+        self.student.backbone.update(cfg["HGNetv2"])
+        self.student.encoder = replace(self.student.encoder, **cfg["HybridEncoder"])
+        self.student.decoder = replace(self.student.decoder, **cfg["DFINETransformer"])
+        self.criterion.weight_dict.update(cfg["RTv4Criterion"]["weight_dict"])
+        if self.criterion.distill_adaptive_params is not None:
+            self.criterion.distill_adaptive_params.update(
+                cfg["RTv4Criterion"]["distill_adaptive_params"]
+            )
         return self

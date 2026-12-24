@@ -1,10 +1,10 @@
 # RTDETRv4 실행 API
 
 `RTDETRConfig`는 설정만, `RTDETRv4(nn.Module)`는 모델과 실행 객체를 관리합니다.
-`AutolabelPipeline`이 DatasetBank를 관리합니다. READY에서는 모델을 만들지 않습니다.
+`AutolabelPipeline`이 DatasetBank를 관리합니다. 첫 후보 생성 또는 학습을 실행할 때는 모델을 만들지 않습니다.
 App은 실행 요청 시 GUI 선택값을 복사합니다. Pipeline의 `prepare_model()`이 작업 스레드에서 필요한 모델을 준비하고, `run()`에서 `predict()`와 `fit()`을 직접 호출합니다. 검증은 `fit()` 내부의 설정된 주기에 수행합니다.
 
-READY에서 전체 이미지와 사용자 라벨을 Bank의 V0로 등록합니다. 이미지 승인 즉시 App이 만든 record를 Bank에 반영하고, 검수 완료 시 승인분의 분할과 버전을 확정합니다. 일반 모드의 파일 편집·저장은 Bank에 동기화하지 않습니다. TRAIN 요청 시 해당 버전의 학습·검증 데이터와 정수 버전을 전달합니다.
+첫 후보 생성 또는 학습을 실행할 때 전체 이미지와 사용자 라벨을 Bank의 V0로 등록합니다. 검수 완료 시 Bank가 이미지별 상태를 확인해 승인된 라벨을 병합하고 분할과 버전을 확정합니다. 일반 모드의 파일 편집·저장은 Bank에 동기화하지 않습니다. TRAIN 요청 시 해당 버전의 학습·검증 데이터와 정수 버전을 전달합니다.
 학습을 재시도해도 다음 검수 완료 전까지 데이터 버전은 유지됩니다.
 
 ## 설정과 데이터
@@ -12,7 +12,7 @@ READY에서 전체 이미지와 사용자 라벨을 Bank의 V0로 등록합니�
 ```python
 from pathlib import Path
 from src.core.dataset_bank import DatasetBank
-from src.model.rtdetr.build_config import RTDETRConfig
+from src.core.build_config import RTDETRConfig
 from src.model.rtdetr.rtdetr import RTDETRv4
 
 cfg = RTDETRConfig.from_selection('fast', 'S', 640, classes=['Scratch', 'Dent'])
@@ -23,10 +23,9 @@ cfg.runtime.output_dir = Path('output/round_1')
 detector = RTDETRv4(cfg, device='cuda:0')
 
 # Pipeline이 담당하는 데이터 준비를 단독 실행 예제로 표시합니다.
-bank = DatasetBank(image_paths, labels)
-version = bank.create_version(
-    labels, validation_ratio=cfg.runtime.validation_ratio, seed=cfg.runtime.seed,
-)
+records = {path: ("승인", labels[path]) if path in labels else ("미검수", []) for path in image_paths}
+bank = DatasetBank(records, validation_ratio=cfg.runtime.validation_ratio, seed=cfg.runtime.seed)
+version = bank.current_version
 detector.start_training_round(
     dataset_version=version,
     train_dataset=bank.build_dataset('train', version=version),
@@ -116,7 +115,7 @@ detector.fit(resume=checkpoint)
 다중 worker 증강의 내부 상태는 저장하지 않으므로 그 경우 비트 단위 동일 결과는 보장하지 않습니다.
 외부 가중치는 같은 구조의 Config로 생성 후 load_weights를 사용합니다.
 
-앱의 중지 버튼은 현재 이미지 또는 학습 배치 처리가 끝나는 지점에서 중단합니다. 완료된 생성 후보와 저장된 체크포인트는 유지합니다. 앱에서 다시 학습하면 새 회차를 시작하며, 위 `fit(resume=...)` 예시는 직접 API를 사용하는 재개 방법입니다.
+앱의 중지 버튼은 현재 이미지 또는 학습 배치 처리가 끝나는 지점에서 중단합니다. 중지한 회차의 생성 후보는 폐기합니다. 이미 저장된 학습 체크포인트는 유지합니다. 앱에서 다시 학습하면 새 회차를 시작하며, 위 `fit(resume=...)` 예시는 직접 API를 사용하는 재개 방법입니다.
 
 ## 테스트
 

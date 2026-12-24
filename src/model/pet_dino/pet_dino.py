@@ -1,4 +1,8 @@
-"""PET-DINO 공식 추론기를 사용하는 visual prompt 검출 API입니다."""
+"""
+PET-DINO 공식 추론기를 사용하는 visual prompt 검출 API입니다.
+
+수동 라벨링 결과를 활용하여 초기 라벨 후보 생성에 사용됩니다.
+"""
 import sys
 from pathlib import Path
 
@@ -6,14 +10,18 @@ import numpy as np
 import torch
 from PIL import Image
 
-from config.config import PET_DINO, PET_DINO_BERT, PET_DINO_WEIGHTS
+from src.core.build_config import PETDINOConfig
+from config.config import PET_DINO
 from src.core.label_io import Label, validate_label
 
 
+# ---------------------------------------------------------------------------
+# One-Shot 탐지기
+# ---------------------------------------------------------------------------
 class PETDINO:
     def __init__(
-        self, weights: Path = PET_DINO_WEIGHTS, bert_path: Path = PET_DINO_BERT,
-        config: Path = PET_DINO / 'configs/pet_dino/pet_dino_swin-t_8xb4_12e_obj365.py',
+        self, weights: Path = PETDINOConfig.weights, bert_path: Path = PETDINOConfig.bert_path,
+        config: Path = PETDINOConfig.config,
         device: str | None = None,
     ) -> None:
         """assets/model의 기본 가중치를 로드합니다. 별도 경로도 지정할 수 있습니다.
@@ -21,21 +29,8 @@ class PETDINO:
         weights는 PET-DINO 체크포인트(.pt/.pth), bert_path는 BERT 모델과
         토크나이저 폴더입니다. 필요한 파일이 없으면 FileNotFoundError를 발생시킵니다.
         """
-        for path in (weights, config):
-            if not Path(path).is_file():
-                raise FileNotFoundError(path)
-        if not Path(bert_path).is_dir():
-            raise FileNotFoundError(bert_path)
-        bert_path = Path(bert_path).resolve()
-        if not (bert_path / 'config.json').is_file():
-            raise FileNotFoundError(bert_path / 'config.json')
-        if not any((bert_path / name).is_file() for name in ('vocab.txt', 'tokenizer.json')):
-            raise FileNotFoundError(f'BERT 토크나이저 파일이 없습니다: {bert_path}')
-        if not any((bert_path / name).is_file() for name in (
-            'model.safetensors', 'pytorch_model.bin',
-            'model.safetensors.index.json', 'pytorch_model.bin.index.json',
-        )):
-            raise FileNotFoundError(f'BERT 가중치 파일이 없습니다: {bert_path}')
+        settings = PETDINOConfig(Path(weights), Path(bert_path), Path(config))
+        settings.validate()
 
         # 수정된 mmdet 경로를 등록하고 기존 모듈과의 충돌을 검사한 뒤 import합니다.
         loaded = sys.modules.get('mmdet')
@@ -44,7 +39,6 @@ class PETDINO:
         if str(PET_DINO) not in sys.path:
             sys.path.insert(0, str(PET_DINO))
         try:
-            from mmengine.config import Config
             from mmdet.apis import DetInferencer
             from mmdet.utils import register_all_modules
         except ModuleNotFoundError as exc:
@@ -56,30 +50,15 @@ class PETDINO:
 
         self.visual_prompt = None
         register_all_modules()
-        cfg = Config.fromfile(str(config))
-        cfg.model.backbone.init_cfg = None  # 전체 체크포인트에서 복원합니다.
-        cfg.model.language_model.name = str(bert_path)
-        # 참조 이미지로 추론하므로 학습용 클래스 메모리와 Objects365 라벨 맵은 불필요합니다.
-        cfg.model.memory_bank = {}
-        cfg.visualizer.vis_backends = []  # 표시는 앱에서 담당합니다.
+        cfg = settings.build()
         self.inferencer = DetInferencer(
             model=cfg, weights=str(weights),
             device=device or ('cuda:0' if torch.cuda.is_available() else 'cpu'),
         )
 
-    @staticmethod
-    def convert_prompt_labels(prompt_image: Image.Image, labels: list[Label]):
-        """참조 라벨을 검증하고 픽셀 XYXY 박스 목록과 클래스 ID 목록을 반환합니다."""
-        boxes, classes = [], []
-        width, height = prompt_image.size
-        if width <= 0 or height <= 0:
-            raise ValueError('이미지의 너비와 높이는 양수여야 합니다.')
-        for label in labels:
-            _, class_id, (x, y, w, h) = validate_label(label, width, height)
-            boxes.append([x, y, x + w, y + h])
-            classes.append(class_id)
-        return boxes, classes
-
+    # ---------------------------------------------------------------------------
+    # 시각 프롬프트 등록
+    # ---------------------------------------------------------------------------
     @torch.inference_mode()
     def prepare_prompts(self, references: list[tuple[Path, list[Label]]]) -> None:
         """모든 참조 이미지·박스의 특징을 클래스별로 모아 메모리에 보관합니다."""
@@ -116,6 +95,22 @@ class PETDINO:
             memory_class_name=[f'class {class_id}' for class_id in sorted(grouped)],
         )
 
+    @staticmethod
+    def convert_prompt_labels(prompt_image: Image.Image, labels: list[Label]):
+        """참조 라벨을 검증하고 픽셀 XYXY 박스 목록과 클래스 ID 목록을 반환합니다."""
+        boxes, classes = [], []
+        width, height = prompt_image.size
+        if width <= 0 or height <= 0:
+            raise ValueError('이미지의 너비와 높이는 양수여야 합니다.')
+        for label in labels:
+            _, class_id, (x, y, w, h) = validate_label(label, width, height)
+            boxes.append([x, y, x + w, y + h])
+            classes.append(class_id)
+        return boxes, classes
+
+    # ---------------------------------------------------------------------------
+    # 후보 추론
+    # ---------------------------------------------------------------------------
     @torch.inference_mode()
     def predict(
         self, images: Image.Image | list[Image.Image],

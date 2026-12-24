@@ -1,9 +1,31 @@
+"""라벨링 화면에 표시할 영상을 보정하고, 라벨 박스 안의 밝기 차이를 시각화합니다.
+
+프로젝트 설정이나 UI에서 선택한 값을 ImageEffectSettings에 담아 전달합니다.
+입력 영상은 회색조, BGR 또는 BGRA 배열이며, 표시용 결과는 3채널 BGR 배열입니다.
+박스 좌표는 원본 영상의 픽셀 단위 (x1, y1, x2, y2)입니다.
+
+apply_image_corrections()는 활성화된 보정을 축별 블러, 대비·밝기 조정, CLAHE 순으로
+적용합니다. apply_cnr_pixel_overlay()는 각 박스 내부의 상대 밝기를 컬러맵으로 표시하거나,
+박스 주변의 배경 밝기와 비교해 임계값을 넘는 밝거나 어두운 픽셀을 강조합니다.
+
+apply_image_effects()는 기본 보정부터 최종 표시까지 처리합니다. 방향성 에지 강조,
+박스 마스크, CNR 오버레이는 각각 기본 보정 영상을 입력으로 사용합니다. 여러 효과를
+함께 켜면 CNR 오버레이, 박스 마스크, 방향성 에지 강조 순으로 최종 출력이 결정됩니다.
+
+ImageEffectSettings.to_dict()는 설정값을 효과별로 묶은 딕셔너리를 반환합니다.
+
+작성자: 장민규
+"""
+
 import numpy as np
 import cv2
 from math import floor, ceil
 from dataclasses import dataclass
 from collections.abc import Sequence
 
+# ---------------------------------------------------------------------------
+# 이미지 효과 설정
+# ---------------------------------------------------------------------------
 @dataclass
 class ImageEffectSettings:
     """화질 보정 파라미터 묶음
@@ -91,6 +113,37 @@ class ImageEffectSettings:
             "pixel_view": self.pixel_view
         }
 
+# ---------------------------------------------------------------------------
+# 이미지 효과 적용
+# ---------------------------------------------------------------------------
+def apply_image_effects(
+    image: np.ndarray,
+    boxes_pixels: Sequence[tuple[int, int, int, int]],
+    settings: ImageEffectSettings
+) -> np.ndarray:
+    if not settings.has_effects():
+        return _to_bgr3(image)
+    corrected = apply_image_corrections(image, settings)
+    arr_for_filter = corrected.copy()
+
+    # HHR3 구조상 Directional Edge는 기본 보정 이후의 별도 후처리 단계입니다.
+    if settings.defect_enhance:
+        corrected = _apply_directional_edge(
+            corrected, int(settings.defect_kernel_size),
+        )
+
+    if settings.defect_filter:
+        corrected = _apply_bbox_mask(
+            image=arr_for_filter, boxes_pixel=boxes_pixels,
+            threshold=settings.defect_filter_threshold,
+            min_size=settings.defect_filter_min_size
+        )
+
+    if settings.cnr_pixel:
+        corrected = apply_cnr_pixel_overlay(arr_for_filter, boxes_pixels, settings)
+
+    return corrected
+
 def apply_image_corrections(image: np.ndarray, settings: ImageEffectSettings) -> np.ndarray:
     bgr = _to_bgr3(image).copy()
 
@@ -117,11 +170,117 @@ def apply_image_corrections(image: np.ndarray, settings: ImageEffectSettings) ->
 
     return bgr
 
+def _apply_clahe(
+    source: np.ndarray,
+    clip_limit: float,
+    tile_grid_size: tuple[int, int],
+) -> np.ndarray:
+    """Gray 또는 BGR 이미지에 HHR3 방식의 CLAHE를 적용합니다."""
+    if source.dtype != np.uint8:
+        raise ValueError("CLAHE 입력은 uint8이어야 합니다.")
+    if len(tile_grid_size) != 2 or any(size < 1 for size in tile_grid_size):
+        raise ValueError("CLAHE tile 크기는 양의 2차원 값이어야 합니다.")
+    if clip_limit <= 0:
+        return source
+
+    clahe = cv2.createCLAHE(
+        clipLimit=float(clip_limit),
+        tileGridSize=(int(tile_grid_size[0]), int(tile_grid_size[1])),
+    )
+    if source.ndim == 2:
+        return clahe.apply(source)
+    if source.ndim == 3 and source.shape[2] == 3:
+        lab = cv2.cvtColor(source, cv2.COLOR_BGR2LAB)
+        l_channel, a_channel, b_channel = cv2.split(lab)
+        l_channel = clahe.apply(l_channel)
+        return cv2.cvtColor(
+            cv2.merge((l_channel, a_channel, b_channel)),
+            cv2.COLOR_LAB2BGR,
+        )
+    raise ValueError("CLAHE는 grayscale 또는 BGR 이미지만 지원합니다.")
+
+def _apply_directional_edge(image: np.ndarray, defect_kernel_size: int = 3):
+    """X 방향 엣지 강조 필터를 적용합니다. 세로로 긴 스크래치 라벨링에 사용합니다."""
+    gray = _to_gray(image)
+
+    # 이미지의 검은 영역을 제외하고 정규화
+    mask = gray > 0
+    norm = np.zeros_like(gray, dtype=np.uint8)
+    if np.any(mask):
+        min_val = gray[mask].min()
+        max_val = gray[mask].max()
+        if max_val > min_val:
+            norm[mask] = np.clip((gray[mask].astype(np.float32) - min_val) / (max_val - min_val) * 255.0,
+                0, 255).astype(np.uint8)
+        else:
+            norm[mask] = gray[mask]
+    clahe_img = _apply_clahe(norm, 2.0, (8, 8))
+    clahe_img[~mask] = 0
+
+    # BlackHat 처리
+    blackhat_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (defect_kernel_size, defect_kernel_size))
+    blackhat = cv2.morphologyEx(clahe_img, cv2.MORPH_BLACKHAT, kernel=blackhat_kernel)
+
+    # Scharr X 적용 (X 방향 directional filter)
+    scharr_x = cv2.Scharr(blackhat, cv2.CV_32F, 1, 0)
+
+    # 절댓값 및 정규화
+    scharr_x_abs = np.abs(scharr_x)
+    result = cv2.normalize(scharr_x_abs, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+
+    return cv2.cvtColor(result, cv2.COLOR_GRAY2BGR)
+
+def _apply_bbox_mask(
+    image: np.ndarray,
+    boxes_pixel: Sequence[tuple[int, int, int, int]],
+    threshold: int = 24,
+    min_size: int = 3,
+) -> np.ndarray:
+    """각 박스별 이상 영역 마스크를 계산합니다."""
+    height, width = image.shape[:2]
+    gray = _to_gray(image)
+
+    mask_layer = np.zeros((height, width, 3), dtype=np.uint8)
+
+    for box in boxes_pixel:
+        x1, y1, x2, y2 = _clip_box(box, width, height)
+        if x1 >= x2 or y1 >= y2:
+            continue
+
+        # Box의 중간값 계산
+        crop_gray = gray[y1:y2, x1:x2]
+        background = float(np.median(crop_gray))
+
+        # 이상 픽셀 마스크 (median 기준 편차 Threshold 이상 영역)
+        diff = np.abs(crop_gray.astype(np.float32) - background)
+        binary = (diff > threshold).astype(np.uint8) * 255
+
+        if min_size > 1:
+            # 이상 픽셀 마스크 중 일정 크기 이상의 영역만 남김
+            count, labels, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
+
+            filtered = np.zeros_like(binary)
+            for label in range(1, count):
+                area = stats[label, cv2.CC_STAT_AREA]
+                if area >= min_size:
+                    filtered[labels == label] = 255
+
+            binary = filtered
+
+        # 필터링된 이진 마스크를 (H, W, 3) 크기 마스크에 적용
+        mask_layer[y1:y2, x1:x2][binary > 0] = (255, 255, 255)
+
+    return mask_layer
+
+# ---------------------------------------------------------------------------
+# CNR 픽셀 오버레이
+# ---------------------------------------------------------------------------
 def apply_cnr_pixel_overlay(
     image: np.ndarray,
     boxes_pixels: Sequence[tuple[int, int, int, int]],
     settings: ImageEffectSettings,
 ) -> np.ndarray:
+    """이미지의 각 라벨 박스에 CNR 필터를 적용합니다."""
     bgr = _to_bgr3(image).copy()
     gray = _to_gray(bgr).astype(np.float32)
     height, width = bgr.shape[:2]
@@ -224,106 +383,9 @@ def apply_cnr_pixel_overlay(
 
     raise ValueError(f"지원하지 않는 cnr 모드입니다: {settings.cnr_mode}")
 
-def apply_image_effects(
-    image: np.ndarray,
-    boxes_pixels: Sequence[tuple[int, int, int, int]],
-    settings: ImageEffectSettings
-) -> np.ndarray:
-    if not settings.has_effects():
-        return _to_bgr3(image)
-    corrected = apply_image_corrections(image, settings)
-    arr_for_filter = corrected.copy()
-
-    # HHR3 구조상 Directional Edge는 기본 보정 이후의 별도 후처리 단계입니다.
-    if settings.defect_enhance:
-        corrected = _apply_directional_edge(
-            corrected, int(settings.defect_kernel_size),
-        )
-
-    if settings.defect_filter:
-        corrected = _apply_bbox_mask(
-            image=arr_for_filter, boxes_pixel=boxes_pixels,
-            threshold=settings.defect_filter_threshold,
-            min_size=settings.defect_filter_min_size
-        )
-
-    if settings.cnr_pixel:
-        corrected = apply_cnr_pixel_overlay(arr_for_filter, boxes_pixels, settings)
-
-    return corrected
-
-def _apply_directional_edge(image: np.ndarray, defect_kernel_size: int = 3):
-    gray = _to_gray(image)
-
-    # 이미지의 검은 영역을 제외하고 정규화
-    mask = gray > 0
-    norm = np.zeros_like(gray, dtype=np.uint8)
-    if np.any(mask):
-        min_val = gray[mask].min()
-        max_val = gray[mask].max()
-        if max_val > min_val:
-            norm[mask] = np.clip((gray[mask].astype(np.float32) - min_val) / (max_val - min_val) * 255.0,
-                0, 255).astype(np.uint8)
-        else:
-            norm[mask] = gray[mask]
-    clahe_img = _apply_clahe(norm, 2.0, (8, 8))
-    clahe_img[~mask] = 0
-
-    # BlackHat 처리
-    blackhat_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (defect_kernel_size, defect_kernel_size))
-    blackhat = cv2.morphologyEx(clahe_img, cv2.MORPH_BLACKHAT, kernel=blackhat_kernel)
-
-    # Scharr X 적용 (X 방향 directional filter)
-    scharr_x = cv2.Scharr(blackhat, cv2.CV_32F, 1, 0)
-
-    # 절댓값 및 정규화
-    scharr_x_abs = np.abs(scharr_x)
-    result = cv2.normalize(scharr_x_abs, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
-
-    return cv2.cvtColor(result, cv2.COLOR_GRAY2BGR)
-
-def _apply_bbox_mask(
-    image: np.ndarray,
-    boxes_pixel: Sequence[tuple[int, int, int, int]],
-    threshold: int = 24,
-    min_size: int = 3,
-) -> np.ndarray:
-    """각 박스별 이상 영역 마스크를 계산합니다."""
-    height, width = image.shape[:2]
-    gray = _to_gray(image)
-
-    mask_layer = np.zeros((height, width, 3), dtype=np.uint8)
-
-    for box in boxes_pixel:
-        x1, y1, x2, y2 = _clip_box(box, width, height)
-        if x1 >= x2 or y1 >= y2:
-            continue
-
-        # Box의 중간값 계산
-        crop_gray = gray[y1:y2, x1:x2]
-        background = float(np.median(crop_gray))
-
-        # 이상 픽셀 마스크 (median 기준 편차 Threshold 이상 영역)
-        diff = np.abs(crop_gray.astype(np.float32) - background)
-        binary = (diff > threshold).astype(np.uint8) * 255
-
-        if min_size > 1:
-            # 이상 픽셀 마스크 중 일정 크기 이상의 영역만 남김
-            count, labels, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
-
-            filtered = np.zeros_like(binary)
-            for label in range(1, count):
-                area = stats[label, cv2.CC_STAT_AREA]
-                if area >= min_size:
-                    filtered[labels == label] = 255
-
-            binary = filtered
-
-        # 필터링된 이진 마스크를 (H, W, 3) 크기 마스크에 적용
-        mask_layer[y1:y2, x1:x2][binary > 0] = (255, 255, 255)
-
-    return mask_layer
-
+# ---------------------------------------------------------------------------
+# 색 공간과 좌표 변환
+# ---------------------------------------------------------------------------
 def _to_bgr3(source: np.ndarray) -> np.ndarray:
     """Gray 및 BGRA 이미지를 BGR이미지로 변환합니다."""
     if source.ndim == 2:
@@ -355,32 +417,3 @@ def _clip_box(box: Sequence[float], width: int, height: int) -> tuple[int, int, 
         min(width, ceil(x2)),
         min(height, ceil(y2))
     )
-
-def _apply_clahe(
-    source: np.ndarray,
-    clip_limit: float,
-    tile_grid_size: tuple[int, int],
-) -> np.ndarray:
-    """Gray 또는 BGR 이미지에 HHR3 방식의 CLAHE를 적용합니다."""
-    if source.dtype != np.uint8:
-        raise ValueError("CLAHE 입력은 uint8이어야 합니다.")
-    if len(tile_grid_size) != 2 or any(size < 1 for size in tile_grid_size):
-        raise ValueError("CLAHE tile 크기는 양의 2차원 값이어야 합니다.")
-    if clip_limit <= 0:
-        return source
-
-    clahe = cv2.createCLAHE(
-        clipLimit=float(clip_limit),
-        tileGridSize=(int(tile_grid_size[0]), int(tile_grid_size[1])),
-    )
-    if source.ndim == 2:
-        return clahe.apply(source)
-    if source.ndim == 3 and source.shape[2] == 3:
-        lab = cv2.cvtColor(source, cv2.COLOR_BGR2LAB)
-        l_channel, a_channel, b_channel = cv2.split(lab)
-        l_channel = clahe.apply(l_channel)
-        return cv2.cvtColor(
-            cv2.merge((l_channel, a_channel, b_channel)),
-            cv2.COLOR_LAB2BGR,
-        )
-    raise ValueError("CLAHE는 grayscale 또는 BGR 이미지만 지원합니다.")

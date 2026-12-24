@@ -21,7 +21,7 @@ Fast는 S, Default는 M, Accurate는 L로 자동 설정하며 검출 모델 콤�
 
 App은 실행 시점에 화면 값을 복사해 [AutolabelPipeline과 RTDETRv4](rtdetr_api.md)에 전달합니다.
 추론 시 처리 이미지와 후보 개수, 학습 시 Epoch 진행률을 표시합니다.
-검수 시작 버튼은 후보가 있는 이미지의 검수 모드로 전환합니다. 이미지 승인 즉시 App이 ImageRecord로 변환해 Bank에 반영합니다. 검수 완료는 CSV 저장과 분할·버전 확정을 수행합니다. 일반 편집 라벨은 파일 저장 경로를 사용합니다. 후보가 없는 이미지는 자동으로 정상 확정하지 않습니다. 초기 후보는 전체의 2% 목표에서 부족한 수, 이후 추론은 시작 대화상자의 비율(기본 3%)만큼 Bank의 미확정 이미지에서 선택합니다.
+검수 시작 버튼은 후보가 있는 이미지의 검수 모드로 전환합니다. 검수 완료 시 Bank가 이미지별 검수 상태에서 승인분을 골라 반영합니다. 검수 완료는 CSV 저장과 분할·버전 확정을 수행합니다. 일반 편집 라벨은 파일 저장 경로를 사용합니다. 후보가 없는 이미지는 자동으로 정상 확정하지 않습니다. 초기 후보는 전체의 2% 목표에서 부족한 수, 이후 추론은 시작 대화상자의 비율(기본 3%)만큼 Bank의 미확정 이미지에서 선택합니다.
 
 ## 상태와 자원의 소유권
 
@@ -72,7 +72,7 @@ App은 실행 시점에 화면 값을 복사해 [AutolabelPipeline과 RTDETRv4](
 | `self.canvas_wgt` | `canvasWgt` | `QWidget` | 캔버스와 검수 조작부 컨테이너 |
 | `self.review_wgt` | `reviewWgt` | `QWidget` | 검수 중에만 표시하는 조작부 |
 | `self.review_status_lbl` | `reviewStatusLbl` | `QLabel` | 이미지 위치와 승인·거절·미검수 수 |
-| `self.review_approve_btn` | `reviewApproveBtn` | `QPushButton` | 현재 이미지 승인 record를 Bank로 전달하고 다음 미검수 이미지로 이동 |
+| `self.review_approve_btn` | `reviewApproveBtn` | `QPushButton` | 현재 이미지의 검수 상태를 승인으로 기록하고 다음 미검수 이미지로 이동 |
 | `self.review_reject_btn` | `reviewRejectBtn` | `QPushButton` | 현재 이미지 거절 후 다음 미검수 이미지로 이동 |
 | `self.review_finish_btn` | `reviewFinishBtn` | `QPushButton` | 확정한 이미지의 CSV 저장 및 Bank 분할·버전 확정 |
 
@@ -180,9 +180,9 @@ App은 실행 시점에 화면 값을 복사해 [AutolabelPipeline과 RTDETRv4](
 
 ## 검수 완료 신호와 기록
 
-`review_approve_btn` → `MainWindow.review("approve")` → `review_changed(image_idx, labels)` → `App.on_review_changed()` → `ImageRecord` → `Pipeline.update_review_record()` → `Bank.records[image_idx]` 교체 순서로 승인 즉시 반영합니다. Bank 변경은 작업 스레드에서 수행합니다. 승인 철회는 같은 경로로 미확정 record를 전달합니다.
+승인·거절과 편집에 따른 승인 철회는 창의 `review_status`에 반영합니다.
 
-`review_finish_btn` → `review_submitted()` → `App.request_step(REVIEW, finish_review=True)`는 승인 라벨을 다시 전달하지 않습니다. `MainWindow.build_review_csv_rows()`가 검수 결과의 독립 스냅샷을 만들고 Pipeline이 작업 스레드에서 `label_io.save_review_csv()`로 저장합니다. 전체 파일을 메모리에 적재하지 않고 임시 파일로 교체한 뒤 Bank의 분할·버전을 확정하고 일반 모드로 돌아갑니다. CSV 저장 실패 시 이미 승인한 record와 검수 화면을 유지하여 완료를 재시도합니다. 일반 모드의 `labels`, `saved_labels`, `modified_images`는 검수 승인으로 변경하지 않습니다.
+검수 완료 시 App이 이미지별 검수 상태와 표시 라벨을 작업 스레드로 전달합니다. Pipeline은 검수 CSV를 저장하고, DatasetBank는 승인분을 기존 데이터에 병합하여 분할과 버전을 확정합니다. CSV 저장에 실패하면 검수 화면에서 완료를 재시도할 수 있습니다. 일반 모드의 `labels`, `saved_labels`, `modified_images`는 검수 승인으로 변경하지 않습니다.
 
 `review_labels`는 현재 편집된 라벨과 원래 confidence를, `review_candidates`는 삭제된 후보를 포함한 원본 후보와 state를 보관합니다. 승인 후 편집하거나 표시 대상이 달라지면 재승인이 필요합니다. Ctrl+Z/Y로 편집 결과를 복원하면 원본과 다시 비교해 상태를 갱신합니다. CSV 필드는 [README](../README.md#작업-폴더와-검수-csv)를 참고하세요.
 
@@ -215,7 +215,7 @@ App은 실행 시점에 화면 값을 복사해 [AutolabelPipeline과 RTDETRv4](
 
 PET-DINO는 초기 후보 생성과 검수 동안 유지하며, RT-DETR 작업으로 전환할 때 해제합니다. RT-DETR는 구조가 호환되면 재사용하고, 실제 학습 시작 후 실패하거나 중지되면 다음 작업에 사용하지 않도록 해제합니다.
 
-이미지 선택 함수는 Bank나 후보를 초기화하지 않습니다. Bank의 난수 시드는 새 이미지 작업을 준비할 때 초기화하고, 회차별 선택에서는 난수 상태를 이어 사용합니다. READY 이후 수정한 수동 라벨은 기존 V0 Bank에 반영합니다. 후보·승인 목록은 새 후보 생성 회차를 시작할 때 비웁니다.
+이미지 선택 함수는 Bank나 후보를 초기화하지 않습니다. Bank의 난수 시드는 새 이미지 작업을 준비할 때 초기화하고, 회차별 선택에서는 난수 상태를 이어 사용합니다. 첫 후보 생성 또는 학습을 실행할 때 최신 수동 라벨로 V0를 만듭니다. UI는 새 생성 요청에서 후보 표시와 진행률을 초기화합니다. 작업 스레드는 이번 실행의 후보만 임시로 보관합니다.
 
 작업 실패 시 기존 run 경로를 유지합니다. 앱이 작업 도중 종료되면 중지를 요청하고 작업 뒤에 FINISH를 예약해 자원을 정리한 후 스레드 종료를 기다립니다.
 
@@ -229,4 +229,4 @@ Window는 일반 라벨, 저장 기준, 실행 취소·다시 실행 이력과 �
 검수 Confidence는 회차 시작 값으로 이미지별 초기화한 뒤 각 이미지의 변경값을 유지합니다. 일반 라벨을 확정하면 후보 오버레이를 숨기고, 실행 취소로 미라벨 상태가 되면 후보를 다시 표시합니다. 로그 출력은 현재 작업 단계를 변경하지 않습니다.
 
 
-전체 라벨링도 기존 후보 생성 루프를 사용하며 `generation_ratio=1.0`으로 미확정 이미지 전체를 선택합니다. 기존 확정 이미지는 검출하지 않습니다. 검수를 생략하면 이번 검출 결과를 모두 승인하고 기존 검수 완료 처리로 Bank의 분할·버전을 확정합니다. 중지·실패 시 처리한 미저장 라벨은 유지하되 전체 승인은 수행하지 않습니다. 파일 기록은 저장 버튼에서 수행합니다.
+전체 라벨링도 기존 후보 생성 루프를 사용하며 `generation_ratio=1.0`으로 미확정 이미지 전체를 선택합니다. 기존 확정 이미지는 검출하지 않습니다. 검수를 생략하면 이번 검출 결과를 모두 승인하고 기존 검수 완료 처리로 Bank의 분할·버전을 확정합니다. 중지하면 이번 회차의 자동 생성 결과를 폐기합니다. 오류로 실패하면 처리한 결과를 유지하며 전체 승인은 수행하지 않습니다. 파일 기록은 저장 버튼에서 수행합니다.

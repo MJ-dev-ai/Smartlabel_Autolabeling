@@ -33,6 +33,9 @@ from config.config import ICONS
 from src.ui.image_canvas import ImageCanvas
 
 
+# ---------------------------------------------------------------------------
+# 작업 상태 표시
+# ---------------------------------------------------------------------------
 class StatusLabel(QLabel):
     """상태 문자열 앞에 해당 상태의 색상을 표시합니다."""
 
@@ -70,6 +73,9 @@ class StatusLabel(QLabel):
             painter.drawEllipse(0, (self.height() - 9) // 2, 9, 9)
 
 
+# ---------------------------------------------------------------------------
+# 공통 위젯과 레이아웃
+# ---------------------------------------------------------------------------
 def label(text, kind=""):
     """테마용 kind 속성이 지정된 일반 텍스트 QLabel을 만들어 반환합니다."""
     obj = QLabel(text)
@@ -123,6 +129,9 @@ def section(title):
     return panel, header, body, layout
 
 
+# ---------------------------------------------------------------------------
+# 메인 화면 구성
+# ---------------------------------------------------------------------------
 class MainUI(QWidget):
     """독립 실행 또는 setCentralWidget(MainUI())로 사용하는 라벨링 화면."""
 
@@ -183,11 +192,12 @@ class MainUI(QWidget):
         ):
             control.setMinimumWidth(64)
         self._was_maximized = False
-        self.fullscreen_sc = QShortcut("F11", self, activated=self._toggle_fullscreen)
-        self.escape_sc = QShortcut("Esc", self, activated=self._restore_window)
-        self.zoom_out_btn.clicked.connect(lambda: self.image_canvas.zoom_by(1 / 1.15))
-        self.zoom_in_btn.clicked.connect(lambda: self.image_canvas.zoom_by(1.15))
-        self.fit_image_btn.clicked.connect(lambda: self.image_canvas.fit_region(self.image_canvas.fit_rect))
+        self.zoom_out_btn.clicked.connect(self.image_canvas.zoom_out)
+        self.zoom_in_btn.clicked.connect(self.image_canvas.zoom_in)
+        self.fit_image_btn.clicked.connect(
+            lambda: self.image_canvas.fit_region(self.image_canvas.fit_rect)
+            if self.image_canvas.isEnabled() else None
+        )
         top = QHBoxLayout()
         top.setSpacing(12)
         root.addLayout(top)
@@ -265,7 +275,7 @@ class MainUI(QWidget):
         self.image_canvas.zoom_changed.connect(self._show_zoom)
         self.image_canvas.pointer_moved.connect(self._show_pointer)
 
-        ui_types = (QWidget, QShortcut, QStandardItemModel)
+        ui_types = (QWidget, QStandardItemModel)
         for name, obj in vars(self).items():
             if name.startswith("_") or not isinstance(obj, ui_types):
                 continue
@@ -275,94 +285,6 @@ class MainUI(QWidget):
         self.setStyleSheet(
             theme.read_text(encoding="utf-8").replace("ICON_DIR", ICONS.as_posix())
         )
-
-    def eventFilter(self, watched, event):
-        """캔버스 위치나 크기가 바뀌면 상단 이미지 이동 버튼을 캔버스 중앙에 맞춰 재배치합니다."""
-        if watched is self.canvas_wgt and event.type() in (QEvent.Move, QEvent.Resize):
-            center = self.canvas_wgt.x() + self.canvas_wgt.width() // 2
-            gap = (
-                center
-                - self._file_controls.sizeHint().width()
-                - self._navigation.sizeHint().width() // 2
-                - self._top.spacing()
-            )
-            self._nav_gap.changeSize(max(0, gap), 0, QSizePolicy.Preferred)
-            self._top.invalidate()
-        return super().eventFilter(watched, event)
-
-    def _toggle_fullscreen(self) -> None:
-        """전체 화면으로 전환하거나 전체 화면 진입 전의 창 상태로 돌아갑니다."""
-        window = self.window()
-        if window.isFullScreen():
-            self._restore_window()
-            return
-        self._was_maximized = window.isMaximized()
-        window.showFullScreen()
-
-    def _restore_window(self) -> None:
-        """전체 화면 또는 최대화 상태를 해제하고 이전 창 상태에 맞춰 복원합니다."""
-        window = self.window()
-        if window.isFullScreen() and self._was_maximized:
-            window.showMaximized()
-        elif window.isFullScreen() or window.isMaximized():
-            window.showNormal()
-
-    def _show_image_size(self, rect) -> None:
-        """이미지 너비·높이를 표시하고 이미지가 없으면 폴더 열기 안내를 보여줍니다."""
-        self.empty_image_lbl.setVisible(rect.isEmpty())
-        self.image_size_lbl.setText(
-            "— × —" if rect.isEmpty() else f"{rect.width():.0f} × {rect.height():.0f}"
-        )
-
-    def _show_zoom(self, scale: float) -> None:
-        """현재 확대 배율을 도구 모음과 상태 표시줄에 백분율로 표시합니다."""
-        self.zoom_level_lbl.setText(f"{scale:.0%}")
-        self.zoom_status_lbl.setText(f"Zoom: {scale:.0%}")
-
-    def _show_pointer(self, point) -> None:
-        """포인터가 이미지 안에 있으면 이미지 좌표를 표시하고 밖에 있으면 좌표 표시를 비웁니다."""
-        if self.empty_image_lbl.isHidden() and self.image_canvas.sceneRect().contains(point):
-            self.cursor_position_lbl.setText(f"X: {int(point.x())}    Y: {int(point.y())}")
-        else:
-            self.cursor_position_lbl.setText("X: —    Y: —")
-
-    def _build_status_bar(self, root: QVBoxLayout) -> None:
-        """작업 상태·로그·프로젝트·이미지 수·포인터 좌표·배율을 보여줄 하단 상태 표시줄을 만듭니다."""
-        self.status_bar_frm = QFrame()
-        root.addWidget(self.status_bar_frm)
-        bar = QHBoxLayout(self.status_bar_frm)
-        bar.setContentsMargins(8, 6, 8, 6)
-        bar.setSpacing(12)
-        self.log_message_lbl = label("프로젝트 YAML 또는 이미지 폴더를 열어주세요.")
-        self.log_message_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.log_message_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.project_name_lbl = label("프로젝트 미선택", "title")
-        self.project_name_lbl.setMinimumWidth(0)
-        self.project_name_lbl.setMaximumWidth(260)
-        self.image_summary_lbl = label("이미지 없음    ·    미저장 0장")
-        self.image_summary_lbl.setMinimumWidth(0)
-        self.image_summary_lbl.setMaximumWidth(380)
-        self.cursor_position_lbl = label("X: —    Y: —", "muted")
-        self.image_size_lbl = label("— × —", "muted")
-        self.zoom_status_lbl = label("Zoom: 100%")
-        bar.addWidget(self.work_state_lbl)
-        self.status_divider_frms = []
-        for widget in (
-            self.log_message_lbl,
-            self.project_name_lbl,
-            self.image_summary_lbl,
-            self.image_size_lbl,
-            self.cursor_position_lbl,
-            self.zoom_status_lbl,
-        ):
-            divider = QFrame()
-            divider.setFrameShape(QFrame.VLine)
-            divider.setFixedWidth(1)
-            divider.setObjectName(f"statusDivider{len(self.status_divider_frms) + 1}Frm")
-            divider.setProperty("statusDivider", True)
-            self.status_divider_frms.append(divider)
-            bar.addWidget(divider)
-            bar.addWidget(widget, 1 if widget is self.log_message_lbl else 0)
 
     def _build_controls(self) -> None:
         """오토라벨링 단계 버튼, 후보 필터와 학습 설정을 담은 왼쪽 설정 패널을 만듭니다."""
@@ -822,11 +744,110 @@ class MainUI(QWidget):
         self.export_btn.setEnabled(False)
         row(form, self.export_format_cmb, self.export_btn)
 
+    def _build_status_bar(self, root: QVBoxLayout) -> None:
+        """작업 상태·로그·프로젝트·이미지 수·포인터 좌표·배율을 보여줄 하단 상태 표시줄을 만듭니다."""
+        self.status_bar_frm = QFrame()
+        root.addWidget(self.status_bar_frm)
+        bar = QHBoxLayout(self.status_bar_frm)
+        bar.setContentsMargins(8, 6, 8, 6)
+        bar.setSpacing(12)
+        self.log_message_lbl = label("프로젝트 YAML 또는 이미지 폴더를 열어주세요.")
+        self.log_message_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.log_message_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.project_name_lbl = label("프로젝트 미선택", "title")
+        self.project_name_lbl.setMinimumWidth(0)
+        self.project_name_lbl.setMaximumWidth(260)
+        self.image_summary_lbl = label("이미지 없음    ·    미저장 0장")
+        self.image_summary_lbl.setMinimumWidth(0)
+        self.image_summary_lbl.setMaximumWidth(380)
+        self.cursor_position_lbl = label("X: —    Y: —", "muted")
+        self.image_size_lbl = label("— × —", "muted")
+        self.zoom_status_lbl = label("Zoom: 100%")
+        bar.addWidget(self.work_state_lbl)
+        self.status_divider_frms = []
+        for widget in (
+            self.log_message_lbl,
+            self.project_name_lbl,
+            self.image_summary_lbl,
+            self.image_size_lbl,
+            self.cursor_position_lbl,
+            self.zoom_status_lbl,
+        ):
+            divider = QFrame()
+            divider.setFrameShape(QFrame.VLine)
+            divider.setFixedWidth(1)
+            divider.setObjectName(f"statusDivider{len(self.status_divider_frms) + 1}Frm")
+            divider.setProperty("statusDivider", True)
+            self.status_divider_frms.append(divider)
+            bar.addWidget(divider)
+            bar.addWidget(widget, 1 if widget is self.log_message_lbl else 0)
 
+    # ---------------------------------------------------------------------------
+    # 상태 표시줄 갱신
+    # ---------------------------------------------------------------------------
+    def _show_image_size(self, rect) -> None:
+        """이미지 너비·높이를 표시하고 이미지가 없으면 폴더 열기 안내를 보여줍니다."""
+        self.empty_image_lbl.setVisible(rect.isEmpty())
+        self.image_size_lbl.setText(
+            "— × —" if rect.isEmpty() else f"{rect.width():.0f} × {rect.height():.0f}"
+        )
+
+    def _show_zoom(self, scale: float) -> None:
+        """현재 확대 배율을 도구 모음과 상태 표시줄에 백분율로 표시합니다."""
+        self.zoom_level_lbl.setText(f"{scale:.0%}")
+        self.zoom_status_lbl.setText(f"Zoom: {scale:.0%}")
+
+    def _show_pointer(self, point) -> None:
+        """포인터가 이미지 안에 있으면 이미지 좌표를 표시하고 밖에 있으면 좌표 표시를 비웁니다."""
+        if self.empty_image_lbl.isHidden() and self.image_canvas.sceneRect().contains(point):
+            self.cursor_position_lbl.setText(f"X: {int(point.x())}    Y: {int(point.y())}")
+        else:
+            self.cursor_position_lbl.setText("X: —    Y: —")
+
+    # ---------------------------------------------------------------------------
+    # 창 이벤트와 전체 화면
+    # ---------------------------------------------------------------------------
+    def eventFilter(self, watched, event):
+        """캔버스 위치나 크기가 바뀌면 상단 이미지 이동 버튼을 캔버스 중앙에 맞춰 재배치합니다."""
+        if watched is self.canvas_wgt and event.type() in (QEvent.Move, QEvent.Resize):
+            center = self.canvas_wgt.x() + self.canvas_wgt.width() // 2
+            gap = (
+                center
+                - self._file_controls.sizeHint().width()
+                - self._navigation.sizeHint().width() // 2
+                - self._top.spacing()
+            )
+            self._nav_gap.changeSize(max(0, gap), 0, QSizePolicy.Preferred)
+            self._top.invalidate()
+        return super().eventFilter(watched, event)
+
+    def _toggle_fullscreen(self) -> None:
+        """전체 화면으로 전환하거나 전체 화면 진입 전의 창 상태로 돌아갑니다."""
+        window = self.window()
+        if window.isFullScreen():
+            self._restore_window()
+            return
+        self._was_maximized = window.isMaximized()
+        window.showFullScreen()
+
+    def _restore_window(self) -> None:
+        """전체 화면 또는 최대화 상태를 해제하고 이전 창 상태에 맞춰 복원합니다."""
+        window = self.window()
+        if window.isFullScreen() and self._was_maximized:
+            window.showMaximized()
+        elif window.isFullScreen() or window.isMaximized():
+            window.showNormal()
+
+
+# ---------------------------------------------------------------------------
+# 단독 미리보기
+# ---------------------------------------------------------------------------
 def main() -> int:
     """라벨링 창을 열고 Qt 이벤트 루프의 종료 코드를 반환합니다."""
     app = QApplication(sys.argv)
     window = MainUI()
+    QShortcut("F11", window, activated=window._toggle_fullscreen)
+    QShortcut("Esc", window, activated=window._restore_window)
     window.show()
     return app.exec()
 
