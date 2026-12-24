@@ -31,8 +31,6 @@ class App(QApplication):
         self.window.installEventFilter(self)
         self._actions = dict(pipeline_actions or {})
         self._shutting_down = False
-        self.prompt_weights = config.PET_DINO_WEIGHTS
-        self.bert_path = config.PET_DINO_BERT
         self.window.step_requested.connect(self.request_step)
         self.window.inputs_changed.connect(self.on_inputs_changed)
         self.window.stop_autolabeling_btn.clicked.connect(self.request_pipeline_stop)
@@ -122,20 +120,21 @@ class App(QApplication):
                     return
                 options["generation_ratio"] = percent / 100
             if step == seq.PROMPT_GENERATE:
-                if not self.prompt_weights.is_file():
-                    path, _ = QFileDialog.getOpenFileName(window, "PET-DINO 가중치 선택", str(config.PET_DINO_WEIGHTS.parent), "*.pth *.pt")
+                if not window.path_settings["prompt_weights"].is_file():
+                    path, _ = QFileDialog.getOpenFileName(window, "PET-DINO 가중치 선택", str(window.path_settings["prompt_weights"].parent), "*.pth *.pt")
                     if not path:
                         return
-                    self.prompt_weights = Path(path)
-                if not self.bert_path.is_dir():
-                    path = QFileDialog.getExistingDirectory(window, "BERT 모델 폴더 선택", str(config.PET_DINO_BERT.parent))
+                    window.path_settings["prompt_weights"] = Path(path)
+                if not window.path_settings["bert_path"].is_dir():
+                    path = QFileDialog.getExistingDirectory(window, "BERT 모델 폴더 선택", str(window.path_settings["bert_path"].parent))
                     if not path:
                         return
-                    self.bert_path = Path(path)
-                options.update(prompt_weights=self.prompt_weights, bert_path=self.bert_path)
+                    window.path_settings["bert_path"] = Path(path)
+                options.update(prompt_weights=window.path_settings["prompt_weights"], bert_path=window.path_settings["bert_path"])
             if self.completed_step == seq.READY:
                 records = window.dataset_records()
             if step == seq.TRAIN:
+                options["models_dir"] = window.path_settings["models"]
                 options["selection"] = dict(
                     mode=window.training_mode_cmb.currentData(),
                     model_size=window.model_cmb.currentData(),
@@ -146,7 +145,7 @@ class App(QApplication):
                     options["weights"] = None
 
             if self.run_dir is None:
-                run_dir = config.RUNS / datetime.now().strftime("run_%Y%m%d_%H%M%S_%f")
+                run_dir = window.path_settings["runs"] / datetime.now().strftime("run_%Y%m%d_%H%M%S_%f")
                 try:
                     run_dir.mkdir(parents=True, exist_ok=False)
                 except (OSError, ValueError) as exc:
@@ -198,6 +197,8 @@ class App(QApplication):
             window.image_canvas.setEnabled(False)
             window.prev_image_btn.setEnabled(False)
             window.next_image_btn.setEnabled(False)
+        if step in (seq.PROMPT_GENERATE, seq.MODEL_GENERATE, seq.TRAIN, seq.FULL_LABELING, seq.REVIEW):
+            options.update(window.parameter_overrides)
         # GUI 스레드가 요청을 예약한 뒤 입력을 잠그므로 중복 클릭이 큐에 쌓이지 않습니다.
         self.pipeline.stop_requested.clear()
         self.pending_step = step
@@ -296,7 +297,7 @@ class App(QApplication):
         self.window.image_canvas.setEnabled(True)
         if self.window.reviewing:
             # Bank 반영 실패 시 편집·승인 상태를 유지하고 완료를 재시도합니다.
-            self.window.filter_frm.setEnabled(True)
+            self.window.candidate_filter_wgt.setEnabled(True)
             self.window.work_state_lbl.setText("REVIEW")
             self.window.update_navigation()
             return

@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from config.config import APP_ICON, ICONS, STYLESHEET
+from src.ui.anomaly_panel import AnomalyPanel
 from src.ui.image_canvas import ImageCanvas
 
 
@@ -188,11 +189,11 @@ class MainUI(QWidget):
         ):
             control.setMinimumWidth(64)
         self._was_maximized = False
-        self.zoom_out_btn.clicked.connect(self.image_canvas.zoom_out)
-        self.zoom_in_btn.clicked.connect(self.image_canvas.zoom_in)
+        self.zoom_out_btn.clicked.connect(lambda: self.display_canvas.zoom_out())
+        self.zoom_in_btn.clicked.connect(lambda: self.display_canvas.zoom_in())
         self.fit_image_btn.clicked.connect(
-            lambda: self.image_canvas.fit_region(self.image_canvas.fit_rect)
-            if self.image_canvas.isEnabled() else None
+            lambda: self.display_canvas.fit_region(self.display_canvas.fit_rect)
+            if self.display_canvas.isEnabled() else None
         )
         top = QHBoxLayout()
         top.setSpacing(12)
@@ -237,6 +238,9 @@ class MainUI(QWidget):
         self.review_canvas = ImageCanvas(self.canvas_wgt, is_overview=True)
         canvas_row.addWidget(self.review_canvas, 1)
         canvas_row.addWidget(self.image_canvas, 1)
+        self.anomaly_panel = AnomalyPanel(self.canvas_wgt)
+        canvas_row.addWidget(self.anomaly_panel, 1)
+        self.anomaly_panel.hide()
         self.review_canvas.hide()
         self.review_wgt = QWidget()
         review_layout = QVBoxLayout(self.review_wgt)
@@ -269,6 +273,12 @@ class MainUI(QWidget):
         self.canvas_wgt.installEventFilter(self)
         self._build_status_bar(root)
         self.image_canvas.zoom_changed.connect(self._show_zoom)
+        self.review_canvas.zoom_changed.connect(
+            lambda scale: self._show_zoom(scale) if self.image_canvas.isHidden() else None
+        )
+        self.review_canvas.image_size_changed.connect(
+            lambda rect: self._show_image_size(rect) if self.image_canvas.isHidden() else None
+        )
         self.image_canvas.pointer_moved.connect(self._show_pointer)
 
         ui_types = (QWidget, QStandardItemModel)
@@ -302,12 +312,27 @@ class MainUI(QWidget):
         self.grid_mode_btn = button("그리드 검수")
         self.label_mode_btn = button("라벨 검수")
         self.anomaly_mode_btn = button("이상데이터")
+        self.grid_size_spin = QSpinBox()
+        self.grid_size_spin.setRange(1, 12)
+        self.grid_size_spin.valueChanged.connect(lambda n: self.grid_size_spin.setSuffix(f"x{n}"))
+        self.grid_size_spin.setValue(4)
+        self.grid_size_spin.setAccessibleName("그리드 크기")
+        self.grid_size_spin.setToolTip("한 변의 칸 수 (가로 × 세로)")
         for mode_btn in (
             self.grid_mode_btn, self.label_mode_btn, self.anomaly_mode_btn,
         ):
             mode_btn.setCheckable(True)
             self.review_mode_group.addButton(mode_btn)
             review_form.addWidget(mode_btn)
+        grid_size_wgt = QWidget()
+        grid_size_layout = QHBoxLayout(grid_size_wgt)
+        grid_size_layout.setContentsMargins(0, 0, 0, 0)
+        grid_size_layout.addWidget(label("그리드 크기"))
+        grid_size_layout.addStretch()
+        grid_size_layout.addWidget(self.grid_size_spin)
+        review_form.addWidget(grid_size_wgt)
+        grid_size_wgt.hide()
+        self.grid_mode_btn.toggled.connect(grid_size_wgt.setVisible)
         divider = QFrame()
         divider.setFrameShape(QFrame.Shape.HLine)
         review_form.addWidget(divider)
@@ -358,12 +383,17 @@ class MainUI(QWidget):
         form.addWidget(self.autolabel_status_lbl)
 
         (
-            self.filter_frm,
-            self.toggle_filter_btn,
-            self.filter_body_wgt,
-            form,
-        ) = section("라벨 후보 필터")
-        stack.addWidget(self.filter_frm)
+            self.autolabel_parameter_frm,
+            self.toggle_autolabel_parameter_btn,
+            self.autolabel_parameter_body_wgt,
+            parameters,
+        ) = section("오토라벨링 파라미터")
+        stack.addWidget(self.autolabel_parameter_frm)
+
+        self.candidate_filter_wgt = QWidget()
+        parameters.addWidget(self.candidate_filter_wgt)
+        form = QVBoxLayout(self.candidate_filter_wgt)
+        form.setContentsMargins(0, 0, 0, 0)
         form.setSpacing(4)
         self.confidence_lbl = label("Confidence")
         self.confidence_slider = QSlider(Qt.Horizontal)
@@ -385,13 +415,13 @@ class MainUI(QWidget):
             )
             row(form, title, slider, display).setStretch(1, 1)
 
-        (
-            self.auto_settings_frm,
-            self.toggle_auto_settings_btn,
-            self.auto_settings_body_wgt,
-            form,
-        ) = section("학습 설정")
-        stack.addWidget(self.auto_settings_frm)
+        divider = QFrame()
+        divider.setFrameShape(QFrame.Shape.HLine)
+        parameters.addWidget(divider)
+        self.training_settings_wgt = QWidget()
+        parameters.addWidget(self.training_settings_wgt)
+        form = QVBoxLayout(self.training_settings_wgt)
+        form.setContentsMargins(0, 0, 0, 0)
         form.setSpacing(6)
         self.model_lbl = label("검출 모델")
         self.model_cmb = QComboBox()
@@ -468,19 +498,23 @@ class MainUI(QWidget):
             QComboBox.AdjustToMinimumContentsLengthWithIcon
         )
         self.class_cmb.setPlaceholderText("클래스 선택")
-        form.addWidget(self.class_cmb)
+        self.class_settings_btn = button("", icon="settings")
+        self.class_settings_btn.setIconSize(QSize(16, 16))
+        self.class_settings_btn.setToolTip("클래스 설정")
+        self.class_settings_btn.setAccessibleName("클래스 설정")
+        row(form, self.class_cmb, self.class_settings_btn).setStretch(0, 1)
         self.class_info_lbl = label("총 0개", "muted")
         self.class_info_lbl.setWordWrap(True)
         form.addWidget(self.class_info_lbl)
 
         (
-            self.cnr_filter_frm,
-            self.toggle_cnr_filter_btn,
-            self.cnr_filter_body_wgt,
+            self.image_effect_frm,
+            self.toggle_image_effect_btn,
+            self.image_effect_body_wgt,
             form,
-        ) = section("CNR 필터")
-        self.cnr_filter_frm.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
-        column.addWidget(self.cnr_filter_frm)
+        ) = section("영상 보정·분석")
+        self.image_effect_frm.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        column.addWidget(self.image_effect_frm)
 
         self.image_effect_tabs = QTabWidget()
         self.image_effect_tabs.setObjectName("imageEffectTabs")
@@ -780,6 +814,11 @@ class MainUI(QWidget):
     # ---------------------------------------------------------------------------
     # 상태 표시줄 갱신
     # ---------------------------------------------------------------------------
+    @property
+    def display_canvas(self) -> ImageCanvas:
+        """현재 확대·축소 버튼이 제어하는 캔버스입니다."""
+        return self.review_canvas if self.image_canvas.isHidden() else self.image_canvas
+
     def _show_image_size(self, rect) -> None:
         """이미지 너비·높이를 표시하고 이미지가 없으면 폴더 열기 안내를 보여줍니다."""
         self.empty_image_lbl.setVisible(rect.isEmpty())

@@ -60,7 +60,7 @@ class PETDINO:
     # 시각 프롬프트 등록
     # ---------------------------------------------------------------------------
     @torch.inference_mode()
-    def prepare_prompts(self, references: list[tuple[Path, list[Label]]]) -> None:
+    def prepare_prompts(self, references: list[tuple[Path, list[Label]]], *, margin: int = 0) -> None:
         """모든 참조 이미지·박스의 특징을 클래스별로 모아 메모리에 보관합니다."""
         self.visual_prompt = None
         grouped = {}
@@ -68,7 +68,7 @@ class PETDINO:
             if not labels:
                 continue
             with Image.open(path) as image:
-                boxes, classes = self.convert_prompt_labels(image, labels)
+                boxes, classes = self.convert_prompt_labels(image, labels, margin)
                 data = self.inferencer.prompt_image_test_pipeline(dict(
                     img=np.asarray(image.convert('RGB'))[:, :, ::-1].copy(),
                     prompt_type='Visual', prompt_bboxes=boxes, prompt_bboxes_labels=classes,
@@ -96,7 +96,7 @@ class PETDINO:
         )
 
     @staticmethod
-    def convert_prompt_labels(prompt_image: Image.Image, labels: list[Label]):
+    def convert_prompt_labels(prompt_image: Image.Image, labels: list[Label], margin: int = 0):
         """참조 라벨을 검증하고 픽셀 XYXY 박스 목록과 클래스 ID 목록을 반환합니다."""
         boxes, classes = [], []
         width, height = prompt_image.size
@@ -104,7 +104,8 @@ class PETDINO:
             raise ValueError('이미지의 너비와 높이는 양수여야 합니다.')
         for label in labels:
             _, class_id, (x, y, w, h) = validate_label(label, width, height)
-            boxes.append([x, y, x + w, y + h])
+            boxes.append([max(0, x - margin), max(0, y - margin),
+                          min(width, x + w + margin), min(height, y + h + margin)])
             classes.append(class_id)
         return boxes, classes
 

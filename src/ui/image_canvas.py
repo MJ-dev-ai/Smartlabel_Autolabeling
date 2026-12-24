@@ -101,6 +101,7 @@ class ImageCanvas(QGraphicsView):
     zoom_changed = Signal(float)
     image_size_changed = Signal(QRectF)
     pointer_moved = Signal(QPointF)
+    grid_selected = Signal(QPointF)
 
     def __init__(
         self, parent, root_path: Path | None = None,
@@ -767,6 +768,18 @@ class ImageCanvas(QGraphicsView):
     # ---------------------------------------------------------------------------
     # 화면 맞춤과 확대·축소
     # ---------------------------------------------------------------------------
+    def set_interaction_settings(self, inside: int, outside: int, zoom_factor: float, interpolate: bool) -> None:
+        """화면 픽셀 기준 선택 경계와 확대 배율·이미지 보간 방식을 갱신합니다."""
+        self._label_select_margin = inside
+        self._label_select_margin_outside = outside
+        self._zoom_factor = zoom_factor
+        self._image_item.setTransformationMode(Qt.SmoothTransformation if interpolate else Qt.FastTransformation)
+
+    def set_view_margin(self, pixels: int) -> None:
+        if self._view_margin != pixels:
+            self._view_margin = pixels
+            self.fit_region(self.fit_rect)
+
     def fit_region(self, rect: QRectF) -> None:
         """원본 이미지 좌표의 영역에 화면을 맞추고 다음 Fit 대상으로 기억합니다."""
         bounds = self._image_item.boundingRect()
@@ -774,19 +787,15 @@ class ImageCanvas(QGraphicsView):
         if rect.isEmpty():
             return
         self.fit_rect = rect
-        if rect != bounds:
-            self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
-            self.zoom_changed.emit(self.transform().m11())
-            return
         scale = min(
-            max(1, self.viewport().width() - 2 * self._view_margin) / bounds.width(),
-            max(1, self.viewport().height() - 2 * self._view_margin) / bounds.height(),
+            max(1, self.viewport().width() - 2 * self._view_margin) / rect.width(),
+            max(1, self.viewport().height() - 2 * self._view_margin) / rect.height(),
         )
         self.resetTransform()
         self.scale(scale, scale)
         margin = self._view_margin / self.transform().m11()
         self._scene.setSceneRect(self._image_item.boundingRect().adjusted(-margin, -margin, margin, margin))
-        self.centerOn(bounds.center())
+        self.centerOn(rect.center())
         self.zoom_changed.emit(self.transform().m11())
 
     def zoom_in(self) -> None:
@@ -799,7 +808,7 @@ class ImageCanvas(QGraphicsView):
 
     def zoom_by(self, factor: float, anchor: QPointF | None = None) -> None:
         """지정한 화면 위치 아래의 이미지 지점을 고정한 채 factor 배율로 확대·축소합니다. 위치 미지정 시 화면 중심을 사용합니다."""
-        if self.is_overview or self._image_item.pixmap().isNull():
+        if (self.is_overview and self.review_mode != "anomaly") or self._image_item.pixmap().isNull():
             return
         viewport = self.viewport().rect()
         point = anchor if anchor is not None else QPointF(viewport.center())
@@ -852,6 +861,8 @@ class ImageCanvas(QGraphicsView):
     def mousePressEvent(self, event: QMouseEvent) -> None:
         """누른 버튼과 위치에 따라 화면 이동, 박스 생성·선택·이동 또는 크기 조절을 시작합니다."""
         if self.is_overview:
+            if self.review_mode == "grid" and event.button() == Qt.MouseButton.LeftButton:
+                self.grid_selected.emit(self.mapToScene(event.position().toPoint()))
             event.accept()
             return
         if (self.state not in (InteractionState.IDLE, InteractionState.LABEL_SELECTED)

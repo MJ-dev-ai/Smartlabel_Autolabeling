@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
+from config import config
 from config.config import PET_DINO_BERT, PET_DINO_CONFIG, PET_DINO_WEIGHTS, RTDETR, RTDETR_CONFIGS
 
 if TYPE_CHECKING:
@@ -16,8 +17,23 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 # 프로젝트 설정 읽기
 # ---------------------------------------------------------------------------
+PROJECT_PARAMETERS = {
+    "inside_margin": 8, "outside_margin": 4, "zoom_factor": 1.15, "interpolate": False,
+    "grid_default": 4, "grid_order": "column", "view_margin": 32, "review_margin": 150,
+    "user_view_margin": 32, "user_confidence": 0.5,
+}
+PROJECT_PATHS = dict(runs=config.RUNS, logs=config.LOGS, projects=config.PROJECTS,
+                     images=config.ROOT, exports=config.LABELS, models=config.MODELS,
+                     prompt_weights=PET_DINO_WEIGHTS, bert_path=PET_DINO_BERT)
+
+
 def load_project(path: Path) -> tuple[str, list[str], dict, dict]:
     """프로젝트 이름, 클래스, 콤보 선택지와 화질 보정 설정을 읽는다."""
+    return read_project(path)[:4]
+
+
+def read_project(path: Path) -> tuple[str, list[str], dict, dict, dict]:
+    """기존 프로젝트 항목과 선택적인 작업 설정을 함께 읽는다."""
     with path.open(encoding="utf-8-sig") as file:
         project = yaml.safe_load(file)
     if not isinstance(project, dict):
@@ -45,7 +61,21 @@ def load_project(path: Path) -> tuple[str, list[str], dict, dict]:
         effects = {}
     if not isinstance(effects, dict):
         raise ValueError("effects 형식을 확인하세요.")
-    return name, classes, combos, effects
+    settings = project.get("settings", {})
+    if not isinstance(settings, dict) or any(not isinstance(settings.get(k, {}), dict)
+                                            for k in ("parameters", "paths", "shortcuts")):
+        raise ValueError("프로젝트 settings 형식을 확인하세요.")
+    parameters = settings.get("parameters", {}).copy()
+    for key in ("labeling", "review", "paths", "shortcuts"):
+        section = project.get(key, {})
+        if not isinstance(section, dict):
+            raise ValueError(f"프로젝트 {key} 형식을 확인하세요.")
+        if key in ("labeling", "review"):
+            parameters.update(section)
+        elif key in project:
+            settings[key] = section
+    settings["parameters"] = parameters
+    return name, classes, combos, effects, settings
 
 
 def update_combos(combos: dict) -> dict:

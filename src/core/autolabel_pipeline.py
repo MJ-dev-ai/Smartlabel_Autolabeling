@@ -152,12 +152,13 @@ class AutolabelPipeline(QObject, PreparePipeline):
 
                 case S.PROMPT_GENERATE:
                     self.prepare_dataset(step, records, options)
-                    targets = self.bank.select_generation_targets(config.INITIAL_LABEL_RATIO)
+                    targets = self.bank.select_generation_targets(options.get("initial_ratio", config.INITIAL_LABEL_RATIO))
                     if not targets:
                         raise ValueError("추론할 미라벨 이미지가 없습니다.")
                     self.detector = None
                     model = self.prepare_pet_dino(options)
-                    self._predict_images(model, targets, generated, config.PET_DINO_CONFIDENCE, options)
+                    confidence = options.get("prompt_confidence", config.PET_DINO_CONFIDENCE)
+                    self._predict_images(model, targets, generated, confidence, options)
 
                 case S.REVIEW:
                     self.pet_dino = self.detector = None

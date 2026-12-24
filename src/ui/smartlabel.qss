@@ -57,8 +57,11 @@ QMenu::item:selected { background-color: #0d7377; }
 QToolTip { background-color: #3c3c3c; color: #e0e0e0; border: 1px solid #555555; padding: 3px; }
 QDialog, QInputDialog { background-color: #2b2b2b; color: #e0e0e0; }
 QHeaderView::section { background-color: #3c3c3c; color: #e0e0e0; border: 1px solid #555555; padding: 3px; }
+QListView[thumbnails="true"] { background-color: #2b2b2b; color: #e0e0e0; border: 1px solid #555555; }
+QListView[thumbnails="true"]::item:selected { background-color: rgba(13, 115, 119, 55%); }
+QListView[thumbnails="true"]::item:hover:!selected { background-color: #3c3c3c; }
 QTableWidget, QTableView { background-color: #2b2b2b; color: #e0e0e0; border: 1px solid #555555; gridline-color: #555555; selection-background-color: #0d7377; }
-QTabWidget#imageEffectTabs::pane {
+QTabWidget::pane {
     border: 1px solid #5b5b5b;
     border-radius: 4px;
     background-color: #292929;
@@ -66,7 +69,7 @@ QTabWidget#imageEffectTabs::pane {
 }
 QScrollArea#cnrEffectScroll { border: none; background-color: transparent; }
 QScrollArea#cnrEffectScroll > QWidget > QWidget { background-color: transparent; }
-QTabWidget#imageEffectTabs QTabBar::tab {
+QTabWidget QTabBar::tab {
     min-height: 22px;
     padding: 2px 10px;
     margin-right: 1px;
@@ -77,11 +80,11 @@ QTabWidget#imageEffectTabs QTabBar::tab {
     background-color: #242424;
     color: #d0d0d0;
 }
-QTabWidget#imageEffectTabs QTabBar::tab:hover:!selected {
+QTabWidget QTabBar::tab:hover:!selected {
     background-color: #343434;
     color: #ffffff;
 }
-QTabWidget#imageEffectTabs QTabBar::tab:selected {
+QTabWidget QTabBar::tab:selected {
     background-color: #4a4a4a;
     color: #ffffff;
     border-color: #777777;
@@ -106,6 +109,7 @@ QWidget#mainWgt { font-size: 10pt; }
 #mainWgt QDoubleSpinBox { padding-left: 8px; padding-right: 20px; }
 #mainWgt QDoubleSpinBox QLineEdit { min-height: 0; padding: 0; }
 #mainWgt QPushButton[section="true"] { padding-left: 10px; }
+#mainWgt QPushButton#classSettingsBtn { min-width: 24px; max-width: 24px; min-height: 24px; max-height: 24px; padding: 0; }
 #mainWgt QLabel[kind="muted"] { color: #bcbcbc; }
 #mainWgt QHeaderView::section { padding: 6px 2px; }
 #autoLabelingBodyWgt QPushButton:disabled {

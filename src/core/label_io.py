@@ -2,6 +2,7 @@
 
 import csv
 import json
+import shutil
 import xml.etree.ElementTree as ET
 from math import isfinite
 from pathlib import Path
@@ -488,3 +489,37 @@ def save_review_csv(path: Path, updates: dict[str, list[dict]]) -> None:
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
+
+# ---------------------------------------------------------------------------
+# 이상데이터 이미지·라벨 이동
+# ---------------------------------------------------------------------------
+def move_image_files(
+    image: Path, destination: Path, label_source: Path, label_destination: Path,
+) -> None:
+    """이미지와 개별 TXT·XML·ROI 파일을 함께 이동합니다. 기존 파일은 덮어쓰지 않습니다."""
+    pairs = [(image, destination)]
+    for ending in (".txt", ".xml", "_meta.json"):
+        source = label_source.parent / (label_source.stem + ending)
+        target = label_destination.parent / (label_destination.stem + ending)
+        if target.exists():
+            raise FileExistsError(f"대상 파일이 이미 있습니다. {target}")
+        if source.is_file():
+            pairs.append((source, target))
+
+    moved = []
+    try:
+        for source, target in pairs:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            # 같은 이름의 파일이 생겼다면 원본을 옮기기 전에 중단합니다.
+            with target.open("xb"):
+                pass
+            try:
+                shutil.move(str(source), str(target))
+            except OSError:
+                target.unlink(missing_ok=True)
+                raise
+            moved.append((source, target))
+    except OSError:
+        for source, target in reversed(moved):
+            shutil.move(str(target), str(source))
+        raise

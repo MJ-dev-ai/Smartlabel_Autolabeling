@@ -63,10 +63,13 @@ class PreparePipeline:
     # ---------------------------------------------------------------------------
     def prepare_pet_dino(self, options: dict) -> PETDINO:
         """PET-DINO를 준비하고 현재 확정 박스를 이번 추론의 시각 프롬프트로 등록합니다."""
-        if self.pet_dino is None:
-            self.pet_dino = PETDINO(options["prompt_weights"], options["bert_path"])
+        paths = (options["prompt_weights"], options["bert_path"])
+        if self.pet_dino is None or self.pet_dino_paths != paths:
+            self.pet_dino = None
+            self.pet_dino = PETDINO(*paths)
+            self.pet_dino_paths = paths
         references = [(r.image_path, r.labels) for r in self.bank.records if r.labels]
-        self.pet_dino.prepare_prompts(references)
+        self.pet_dino.prepare_prompts(references, margin=options.get("prompt_margin", 0))
         return self.pet_dino
 
     # ---------------------------------------------------------------------------
@@ -86,11 +89,20 @@ class PreparePipeline:
         cfg = RTDETRConfig.from_selection(**options["selection"])
         cfg.runtime.output_dir = options["output_dir"]
         cfg.runtime.seed = config.RANDOM_SEED
+        cfg.train.loader.batch_size = options.get("batch_size", cfg.train.loader.batch_size)
+        cfg.optimizer["lr"] = options.get("lr", cfg.optimizer["lr"])
+        for group in cfg.common.optimizer_groups:
+            if "lr" in group and "backbone" in group["params"]:
+                group["lr"] = options.get("backbone_lr", group["lr"])
+        cfg.runtime.validation_freq = options.get("validation_freq", cfg.runtime.validation_freq)
+        cfg.runtime.checkpoint_freq = options.get("checkpoint_freq", cfg.runtime.checkpoint_freq)
         cfg.train.loader.drop_last = False
         batch_size = min(cfg.train.loader.batch_size, train_size)
         batches = ceil(train_size / batch_size)
         previous_epochs = cfg.scheduler.total_epochs
-        cfg.scheduler.total_epochs = min(config.TRAIN_MAX_EPOCHS, max(1, ceil(config.TRAIN_TARGET_STEPS / batches)))
+        steps = options.get("target_steps", config.TRAIN_TARGET_STEPS)
+        max_epochs = options.get("max_epochs", config.TRAIN_MAX_EPOCHS)
+        cfg.scheduler.total_epochs = min(max_epochs, max(1, ceil(steps / batches)))
         ratio = cfg.scheduler.total_epochs / previous_epochs
         cfg.scheduler.flat_epochs = int(cfg.scheduler.flat_epochs * ratio)
         cfg.scheduler.no_aug_epochs = int(cfg.scheduler.no_aug_epochs * ratio)
@@ -103,15 +115,16 @@ class PreparePipeline:
         cfg.train.collate.mixup_epochs = [int(e * ratio) for e in cfg.train.collate.mixup_epochs]
         if options["weights"]:
             cfg.common.weights = options["weights"]
-            cfg.optimizer['lr'] *= config.RETRAIN_LR_RATIO
+            lr_ratio = options.get("retrain_ratio", config.RETRAIN_LR_RATIO)
+            cfg.optimizer["lr"] *= lr_ratio
             for group in cfg.common.optimizer_groups:
                 if 'lr' in group:
-                    group['lr'] *= config.RETRAIN_LR_RATIO
+                    group["lr"] *= lr_ratio
             if self.detector is not None and self.detector.reuse_for_training(cfg, options["weights"]):
                 return self.detector
         else:
             size = options["selection"]["model_size"]
-            cfg.common.weights = config.MODELS / f"RTv4-{size}-hgnet.pth"
+            cfg.common.weights = options.get("models_dir", config.MODELS) / f"RTv4-{size}-hgnet.pth"
         self.detector = None
         self.detector = RTDETRv4(cfg)
         return self.detector

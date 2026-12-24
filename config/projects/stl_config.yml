@@ -1,3 +1,6 @@
+# ---------------------------------------------------------------------------
+# 프로젝트 및 클래스
+# ---------------------------------------------------------------------------
 project: STL_Autolabeling
 
 # 클래스 ID는 0부터 연속으로 지정합니다.
@@ -6,7 +9,75 @@ classes:
     0: Scratch
     1: Dent
 
-# 콤보박스 표시 순서와 기본 선택값
+# ---------------------------------------------------------------------------
+# 작업 경로 · 상대 경로의 기준은 이 YAML 파일의 위치입니다.
+# ---------------------------------------------------------------------------
+paths:
+    runs: ../../output/runs
+    logs: ../../output/logs
+    projects: .
+    images: ../..
+    exports: ../../output/labels
+    models: ../../assets/model
+    prompt_weights: ../../assets/model/pet_dino.pth
+    bert_path: ../../assets/model/bert-base-uncased
+
+# ---------------------------------------------------------------------------
+# 라벨링 및 검수
+# ---------------------------------------------------------------------------
+labeling:
+    inside_margin: 8
+    outside_margin: 4
+
+    zoom_factor: 1.15
+    interpolate: false
+
+review:
+    grid_default: 4     # 한 변의 칸 수 (4×4)
+    grid_order: column  # column은 세로 우선, row는 가로 우선
+    view_margin: 32
+    review_margin: 150
+
+    # 오토라벨링 후보 검수
+    user_view_margin: 32
+    user_confidence: 0.5
+
+# ---------------------------------------------------------------------------
+# 영상 보정 및 분석
+# ---------------------------------------------------------------------------
+effects:
+    contrast: 1.0
+    brightness: 0
+
+    blur:
+        x_enabled: false
+        x: 3
+        y_enabled: false
+        y: 3
+
+    clahe:
+        enabled: false
+        clip: 0.0
+        clahe_tile: 8
+
+    directional_edge:
+        enabled: false
+        kernel: 3
+
+    bbox_mask:
+        enabled: false
+        threshold: 24
+        min_size: 3
+
+    cnr:
+        enabled: false
+        mode: 'colormap'
+        sensitivity: 1.0
+        margin: 5
+
+# ---------------------------------------------------------------------------
+# 오토라벨링 선택지 및 기본값
+# ---------------------------------------------------------------------------
 combos:
     model:
         default: M
@@ -25,33 +96,68 @@ combos:
         default: 544
         options: [544, 640, 960, 1280]
 
-effects:
-    contrast: 1.0
-    brightness: 0
+# ---------------------------------------------------------------------------
+# 단축키
+# ---------------------------------------------------------------------------
+shortcuts:
+    # 파일 및 검색
+    save: ["Ctrl+S"]
+    save_as: ["Ctrl+Shift+S"]
+    rescan: ["F5"]
+    focus_search: ["Ctrl+F"]
 
-    blur:
-        enabled: False
-        blur_x: 3
-        blur_y: 3
+    # 이미지 및 검수 탐색
+    previous_image: ["Up"]
+    next_image: ["Down"]
+    previous_page: ["PgUp"]
+    next_page: ["PgDown"]
+    first_image: ["Home"]
+    last_image: ["End"]
+    navigate_back: ["A"]
+    navigate_forward: ["D"]
 
-    clahe:
-        enabled: False
-        clahe_tile: 8
+    # 화면 조작 및 이상데이터 이동
+    left: ["Left"]
+    right: ["Right"]
+    fit_image: ["Ctrl+Alt+0"]
+    zoom_in: ["Ctrl++", "Ctrl+=", "Ctrl+Shift++"]
+    zoom_out: ["Ctrl+-"]
 
-    directional_edge:
-        enabled: False
-        kernel: 3
+    # 라벨 편집
+    undo: ["Ctrl+Z"]
+    redo: ["Ctrl+Y"]
+    mark_normal: ["Ctrl+Return"]
+    delete_selected_labels: ["Del"]
+    delete_all_labels: ["Ctrl+E"]
+    extend_height: ["Q"]
+    decrease_width_1: ["Ctrl+["]
+    decrease_width_5: ["Ctrl+Alt+["]
+    increase_width_1: ["Ctrl+]"]
+    increase_width_5: ["Ctrl+Alt+]"]
+    decrease_height_1: ["Ctrl+Shift+["]
+    decrease_height_5: ["Ctrl+Alt+Shift+["]
+    increase_height_1: ["Ctrl+Shift+]"]
+    increase_height_5: ["Ctrl+Alt+Shift+]"]
 
-    bbox_mask:
-        enabled: False
-        threshold: 24
-        min_size: 3
-    
-    cnr:
-        enabled: False
-        mode: 'colormap'
-        sensitivity: 1.0
-        margin: 5
+    # 선택 클래스 번호 입력 (최대 두 자리)
+    class_digit_0: ["0"]
+    class_digit_1: ["1"]
+    class_digit_2: ["2"]
+    class_digit_3: ["3"]
+    class_digit_4: ["4"]
+    class_digit_5: ["5"]
+    class_digit_6: ["6"]
+    class_digit_7: ["7"]
+    class_digit_8: ["8"]
+    class_digit_9: ["9"]
 
-    # 확대 시 보간 없이 표시할지 여부(미구현)
-    pixel_view: True
+    # 그리기 클래스 선택
+    drawing_class_0: ["Ctrl+0"]
+    drawing_class_1: ["Ctrl+1"]
+    drawing_class_2: ["Ctrl+2"]
+    drawing_class_3: ["Ctrl+3"]
+    drawing_class_4: ["Ctrl+4"]
+    drawing_class_5: ["Ctrl+5"]
+    drawing_class_6: ["Ctrl+6"]
+    drawing_class_7: ["Ctrl+7"]
+    drawing_class_8: ["Ctrl+8"]

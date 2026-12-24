@@ -13,6 +13,7 @@
 작성자: 장민규
 """
 import logging
+from pathlib import Path
 from logging.handlers import RotatingFileHandler
 from datetime import datetime, timedelta, timezone
 
@@ -24,21 +25,29 @@ class Logger(logging.Logger):
         """오늘 날짜의 로그 폴더를 만들고 일반 로그와 경고·오류 로그용 파일 핸들러를 등록합니다."""
         super().__init__(name, logging.INFO)
         self.propagate = False
+        self.set_directory(LOGS)
+
+    def set_directory(self, root: Path) -> None:
+        """새 날짜 폴더의 로그 파일을 연 뒤 기존 핸들러를 교체합니다."""
         KST = timezone(timedelta(hours=9)) # 한국시간
         now = datetime.now(KST)
-        self.log_dir = LOGS / now.strftime("%y_%m_%d")
-        self.log_dir.mkdir(parents=True, exist_ok=True)
+        log_dir = root / now.strftime("%y_%m_%d")
+        log_dir.mkdir(parents=True, exist_ok=True)
         formatter = logging.Formatter("%(asctime)s [%(levelname)s] [%(filename)s:%(lineno)d] %(message)s")
 
         handler = RotatingFileHandler(
-            self.log_dir / f"{name}.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8")
+            log_dir / f"{self.name}.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8")
         handler.setFormatter(formatter)
-        self.addHandler(handler)
 
         crash_handler = RotatingFileHandler(
-            self.log_dir / "crash.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8", delay=True)
+            log_dir / "crash.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8", delay=True)
         crash_handler.setLevel(logging.WARNING)
         crash_handler.setFormatter(formatter)
+        for old in self.handlers.copy():
+            self.removeHandler(old)
+            old.close()
+        self.addHandler(handler)
         self.addHandler(crash_handler)
+        self.log_dir = log_dir
 
 logger = Logger()

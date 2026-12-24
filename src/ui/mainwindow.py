@@ -12,8 +12,8 @@ from math import ceil, isclose
 from pathlib import Path
 
 import yaml
-from PySide6.QtCore import QRectF, QSignalBlocker, QTimer, Qt, Signal, Slot
-from PySide6.QtGui import QAction, QShortcut, QStandardItem
+from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, QTimer, Qt, Signal, Slot
+from PySide6.QtGui import QAction, QKeySequence, QShortcut, QStandardItem
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QMessageBox, QProgressDialog, QWidget,
 )
@@ -28,13 +28,16 @@ from src.core.label_io import (
     export_mot,
     export_pascal_voc,
     export_yolo,
+    load_labels,
+    move_image_files,
     save_labels,
 )
 from src.core.logger import logger
 from src.core.ui_worker import FolderWorker
-from src.core.build_config import RTDETRConfig, load_project, update_combos
+from src.core.build_config import PROJECT_PARAMETERS, PROJECT_PATHS, RTDETRConfig, load_project, read_project, update_combos
 from src.ui.main_ui import MainUI
 from src.ui.workspace_actions import WorkspaceShortcuts
+from src.ui.settings import SettingsWindow
 
 
 @dataclass(frozen=True)
@@ -83,7 +86,10 @@ class MainWindow(MainUI):
         self.prediction_source: str | None = None
         self.reviewing = False
         self.review_mode = "normal"
-        self.grid_size = 4
+        self.anomaly_folder: Path | None = None
+        self.anomaly_preview: Path | None = None
+        self.grid_order = "column"
+        self.grid_size = self.grid_size_spin.value()
         self.current_grid = 0
         self.current_label_id: int | None = None
         self.review_labels: dict[Path, list[ReviewLabel]] = {}
@@ -94,7 +100,12 @@ class MainWindow(MainUI):
         self.review_redo = {}
         self.trained_model_path: Path | None = None
         self.project_path: Path | None = None
+        self.class_names: list[str] = []
+        self.training_modes: dict[str, RTDETRConfig] = {}
         self.available_steps: frozenset[AutolabelSequence] = frozenset()
+        self.path_settings = PROJECT_PATHS.copy()
+        self.parameter_overrides = {}
+        self._generation_confidence = 50
         self.image_effect_settings = ImageEffectSettings()
         self.file_filter_cmb.addItem("정상 (빈 TXT)")
         self.connect_ui()
@@ -105,16 +116,21 @@ class MainWindow(MainUI):
         self._class_key_timer.timeout.connect(self._commit_class_key_buffer)
         self.shortcuts = WorkspaceShortcuts(
             self, (self.image_canvas, self.files_tv), (self.fullscreen_sc.key(), self.escape_sc.key()),
+            navigation_widgets=(self.anomaly_panel.source_view, self.anomaly_panel.target_view),
+            review_mode_buttons=tuple(self.review_mode_buttons.values()),
+            review_controls=(self.grid_size_spin, self.open_settings_btn, self.class_settings_btn),
         )
+        self.grid_size_spin.installEventFilter(self.shortcuts)
+        self.grid_size_spin.lineEdit().installEventFilter(self.shortcuts)
         self.shortcuts.window_requested.connect(self.on_window_requested)
         self.shortcuts.navigation_requested.connect(self.on_navigation_requested)
         self.shortcuts.canvas_requested.connect(self.on_canvas_requested)
         self.shortcuts.class_requested.connect(self.on_class_requested)
         self.set_input_controls_enabled(True)
         self.confidence_slider.setValue(50)
-        self.confidence_slider.setToolTip("RT-DETR 후보의 최소 신뢰도입니다. PET-DINO 초기 후보는 별도의 10% 기준을 사용합니다.")
+        self.confidence_slider.setToolTip("RT-DETR 후보의 최소 신뢰도입니다. PET-DINO 초기 후보는 설정 창의 최소 신뢰도를 사용합니다.")
         self.iou_slider.setValue(45)
-        self.model_path_le.setText(str(config.RUNS))
+        self.model_path_le.setText(str(self.path_settings["runs"]))
         self.training_mode_cmb.currentIndexChanged.connect(self.select_training_mode)
         self.image_size_cmb.setToolTip("해상도가 높을수록 GPU 메모리 사용량이 늘어납니다.")
         self.filter_files()
@@ -130,8 +146,12 @@ class MainWindow(MainUI):
         }
         for mode, button in self.review_mode_buttons.items():
             button.clicked.connect(lambda checked=False, mode=mode: self.set_mode(mode))
+        self.anomaly_panel.folder_requested.connect(self.choose_anomaly_folder)
+        self.anomaly_panel.image_selected.connect(self.show_anomaly_image)
         self.exit_review_mode_btn.clicked.connect(lambda: self.set_mode("normal"))
-        self.class_cmb.currentIndexChanged.connect(self.image_canvas.set_drawing_class)
+        self.class_cmb.currentIndexChanged.connect(
+            lambda row: self.image_canvas.set_drawing_class(self.class_cmb.itemData(row) if row >= 0 else -1)
+        )
         self.confidence_slider.valueChanged.connect(lambda: self.review("confidence"))
         self.open_project_btn.clicked.connect(self.on_open_project_btn)
         self.open_image_folder_btn.clicked.connect(self.on_open_image_folder_btn)
@@ -152,9 +172,13 @@ class MainWindow(MainUI):
             signal.connect(self.sync_overview_labels)
         self.review_region_requested.connect(overview.highlight_review_region)
         self.review_region_requested.connect(editor.fit_region)
+        self.grid_size_spin.valueChanged.connect(self.set_grid_size)
         for canvas in (editor, overview):
             canvas.grid_size = self.grid_size
             self.review_mode_changed.connect(canvas.set_review_mode)
+        self.review_canvas.grid_selected.connect(
+            lambda point: self.move_review_region(self._point_to_grid(point))
+        )
 
         self.contrast_slider.valueChanged.connect(self._sync_contrast_slider)
         self.contrast_spin.valueChanged.connect(self._sync_contrast_spin)
@@ -178,7 +202,7 @@ class MainWindow(MainUI):
                 widget.valueChanged.connect(self.update_image_effect_settings)
             if hasattr(widget, "currentIndexChanged"):
                 widget.currentIndexChanged.connect(self.update_image_effect_settings)
-        self.save_labels_btn.clicked.connect(lambda: self.save_changes())
+        self.save_labels_btn.clicked.connect(self.save_changes)
         self.save_as_btn.clicked.connect(self.save_as)
         self.generate_initial_labels_btn.clicked.connect(lambda: self.step_requested.emit(AutolabelSequence.PROMPT_GENERATE))
         self.start_auto_labeling_btn.clicked.connect(lambda: self.step_requested.emit(AutolabelSequence.MODEL_GENERATE))
@@ -198,6 +222,10 @@ class MainWindow(MainUI):
         self.file_search_le.textChanged.connect(self.filter_files)
         self.file_filter_cmb.currentIndexChanged.connect(self.filter_files)
         self.export_btn.clicked.connect(self.export_labels)
+
+        # 세팅 창
+        self.open_settings_btn.clicked.connect(lambda: self.open_settings())
+        self.class_settings_btn.clicked.connect(lambda: self.open_settings("class"))
 
     def log(self, level: str, msg: str, timestamp: str | None = None) -> None:
         """src/core/logger.py에서 선언한 로그 및 앱 하단 로그 바에 앱 로그를 기록합니다.
@@ -221,50 +249,89 @@ class MainWindow(MainUI):
         """프로젝트 YAML을 선택하거나 전달받아 클래스·학습 선택지·모델 표시를 새 프로젝트에 맞게 바꿉니다."""
         if not _project_yml:
             selected, _ = QFileDialog.getOpenFileName(
-                self, "프로젝트 열기", str(config.PROJECTS), "YAML Files (*.yml *.yaml)"
+                self, "프로젝트 열기", str(self.path_settings["projects"]), "YAML Files (*.yml *.yaml)"
             )
             if not selected:
                 return
             _project_yml = Path(selected)
         project_yml = Path(_project_yml)
         try:
-            project_name, class_names, combos, effects = load_project(project_yml)
+            project_name, class_names, combos, effects, settings = read_project(project_yml)
+            parameters = PROJECT_PARAMETERS | settings.get("parameters", {})
+            limits = dict(inside_margin=(0, 100), outside_margin=(0, 100), zoom_factor=(1.01, 3),
+                          grid_default=(1, 12), view_margin=(0, 512), review_margin=(0, 4096),
+                          user_view_margin=(0, 512), user_confidence=(0, 1))
+            for key, (low, high) in limits.items():
+                value = parameters[key]
+                types = (int, float) if isinstance(PROJECT_PARAMETERS[key], float) else (int,)
+                if type(value) not in types or not low <= value <= high:
+                    raise ValueError(f"settings.parameters.{key} 값을 확인하세요.")
+            if type(parameters["interpolate"]) is not bool or parameters["grid_order"] not in ("row", "column"):
+                raise ValueError("보간 또는 그리드 순서 설정을 확인하세요.")
+            paths = PROJECT_PATHS.copy()
+            for key, value in settings.get("paths", {}).items():
+                if key in paths:
+                    if not isinstance(value, str) or not value.strip():
+                        raise ValueError(f"settings.paths.{key} 경로를 확인하세요.")
+                    paths[key] = (project_yml.parent / value).resolve()
+            shortcuts = settings.get("shortcuts", {}).copy()
+            for old, new in (("delete_selected", "delete_selected_labels"),
+                             ("delete_image_labels", "delete_all_labels"),
+                             ("detete_image_labels", "delete_all_labels")):
+                if old in shortcuts:
+                    shortcuts.setdefault(new, shortcuts[old])
+            bindings = {}
+            for key, default in self.shortcuts.default_keys.items():
+                values = shortcuts.get(key, default)
+                if not isinstance(values, (list, tuple)) or not all(isinstance(v, str) for v in values):
+                    raise ValueError(f"settings.shortcuts.{key} 형식을 확인하세요.")
+                bindings[key] = [QKeySequence.fromString(v, QKeySequence.PortableText) for v in values]
+            self.shortcuts.validate_bindings(bindings)
             if combos or not self.training_mode_cmb.count():
                 self.setup_project_combos(combos)
+            if paths["logs"] != logger.log_dir.parent:
+                logger.set_directory(paths["logs"])
         except (OSError, yaml.YAMLError, ValueError, TypeError) as exc:
             self.log("ERROR", f"프로젝트 로드 실패 · {exc}")
             return
 
-        num_classes = len(class_names)
+        self.shortcuts.apply_bindings(bindings)
+        self.path_settings = paths
+        self.model_path_le.setText(str(paths["runs"]))
+        self.apply_workspace_parameters(parameters, reset_grid=True)
         self.project_path = project_yml.resolve()
-        self.class_names = class_names
         self.apply_project_effects(effects)
         self.project_name_lbl.setText(project_name)
         self.project_name_lbl.setToolTip(str(project_yml))
+        self.update_project_classes(class_names)
+        self.step_requested.emit(AutolabelSequence.IDLE)
+        self.select_trained_model()
+        self.log("INFO", "프로젝트 로드 완료")
+
+    def update_project_classes(self, class_names: list[str], selected: int = 0) -> None:
+        """목록의 행 번호를 클래스 ID로 사용해 이름과 선택지를 갱신합니다."""
+        self.class_names = class_names
+        num_classes = len(class_names)
         self.class_cmb.clear()
         for class_id, name in enumerate(class_names):
-            self.class_cmb.addItem(f"{class_id}: {name}")
+            self.class_cmb.addItem(f"{class_id}: {name}", class_id)
+        self.class_cmb.setCurrentIndex(selected)
 
-        current_filter = self.file_filter_cmb.currentText()
+        current_filter = self.file_filter_cmb.currentIndex()
         with QSignalBlocker(self.file_filter_cmb):
             self.file_filter_cmb.clear()
             self.file_filter_cmb.addItems(["전체 이미지", "라벨 있음", "라벨 없음", "정상 (빈 TXT)", *class_names])
-            self.file_filter_cmb.setCurrentText(current_filter)
+            self.file_filter_cmb.setCurrentIndex(current_filter if 0 <= current_filter < self.file_filter_cmb.count() else 0)
         self.files_model.setColumnCount(2 + num_classes)
         self.files_model.setHorizontalHeaderLabels(["이미지명", "합계", *class_names])
-        self.step_requested.emit(AutolabelSequence.IDLE)
         self.update_file_explorer()
         self.image_canvas.set_class_names(class_names)
         self.review_canvas.set_class_names(class_names)
-        self.class_cmb.setCurrentIndex(0)
         summary = ", ".join(class_names[:3])
         if num_classes > 3:
             summary += f" 외 {num_classes - 3}개"
         self.class_info_lbl.setText(f"총 {num_classes}개 · {summary}")
         self.class_info_lbl.setToolTip("\n".join(class_names))
-
-        self.select_trained_model()
-        self.log("INFO", "프로젝트 로드 완료")
 
     def setup_project_combos(self, combos: dict) -> None:
         """프로젝트 설정의 모델·학습 모드·해상도 선택지를 읽어 콤보박스를 채우고 기본값을 선택합니다."""
@@ -320,9 +387,79 @@ class MainWindow(MainUI):
         self.model_cmb.setEnabled(False)
         self.update_labeling_panel()
         cfg = self.training_modes[mode]
+        steps = self.parameter_overrides.get("target_steps", config.TRAIN_TARGET_STEPS)
+        epochs = self.parameter_overrides.get("max_epochs", config.TRAIN_MAX_EPOCHS)
+        batch = self.parameter_overrides.get("batch_size", cfg.train.loader.batch_size)
         self.training_mode_cmb.setToolTip(
-            f"목표 {config.TRAIN_TARGET_STEPS}회 업데이트 · 최대 {config.TRAIN_MAX_EPOCHS} epochs · 배치 {cfg.train.loader.batch_size}"
+            f"목표 {steps}회 업데이트 · 최대 {epochs} epochs · 배치 {batch}"
         )
+
+    def apply_workspace_parameters(self, settings: dict, *, reset_grid: bool = False) -> None:
+        previous_grid = self.parameter_overrides.get("grid_default", PROJECT_PARAMETERS["grid_default"])
+        previous_order = self.grid_order
+        self.grid_order = settings["grid_order"]
+        for key, default in PROJECT_PARAMETERS.items():
+            if settings[key] == default or key == "grid_order":
+                self.parameter_overrides.pop(key, None)
+            else:
+                self.parameter_overrides[key] = settings[key]
+        for canvas in (self.image_canvas, self.review_canvas):
+            canvas.set_interaction_settings(settings["inside_margin"], settings["outside_margin"],
+                                            settings["zoom_factor"], settings["interpolate"])
+        self.image_canvas.set_view_margin(settings["view_margin"])
+        if reset_grid or settings["grid_default"] != previous_grid:
+            self.grid_size_spin.setValue(settings["grid_default"])
+        if self.review_mode == "grid" and self.grid_order != previous_order:
+            self.move_review_region(self.current_grid)
+        elif self.review_mode == "label":
+            self.move_review_label(0)
+
+    def open_settings(self, item: str | None = None) -> None:
+        """프로젝트 작업 설정과 현재 세션의 모델 파라미터를 편집합니다."""
+        mode = self.training_mode_cmb.currentData()
+        cfg = self.training_modes.get(mode)
+        if cfg is None:
+            cfg = RTDETRConfig.from_selection()
+        base = dict(
+            **PROJECT_PARAMETERS, prompt_margin=0, imgsz=self.image_size_cmb.currentData(),
+            initial_ratio=config.INITIAL_LABEL_RATIO, prompt_confidence=config.PET_DINO_CONFIDENCE,
+            validation_ratio=cfg.runtime.validation_ratio, batch_size=cfg.train.loader.batch_size,
+            lr=cfg.optimizer["lr"], backbone_lr=next(g["lr"] for g in cfg.common.optimizer_groups if "lr" in g),
+            retrain_ratio=config.RETRAIN_LR_RATIO, target_steps=config.TRAIN_TARGET_STEPS,
+            max_epochs=config.TRAIN_MAX_EPOCHS, validation_freq=cfg.runtime.validation_freq,
+            checkpoint_freq=cfg.runtime.checkpoint_freq,
+        )
+        dialog = SettingsWindow(self, base | self.parameter_overrides | {"grid_order": self.grid_order}, item=item)
+        try:
+            if dialog.exec():
+                self.apply_settings(dialog, base)
+        finally:
+            dialog.deleteLater()
+
+    def apply_settings(self, dialog: SettingsWindow, base: dict) -> None:
+        """확정한 경로, 클래스, 작업 및 모델 설정을 메인 창에 반영합니다."""
+        runs_changed = self.path_settings["runs"] != dialog.paths["runs"]
+        self.path_settings.update(dialog.paths)
+        if runs_changed:
+            self.model_path_le.setText(str(self.path_settings["runs"]))
+            self.select_trained_model()
+        settings = dialog.parameters.copy()
+        resolution = self.image_size_cmb.findData(settings.pop("imgsz"))
+        if resolution >= 0:
+            self.image_size_cmb.setCurrentIndex(resolution)
+        self.parameter_overrides.update({key: value for key, value in settings.items()
+                                         if key not in PROJECT_PARAMETERS and value != base[key]})
+        for key in settings:
+            if key not in PROJECT_PARAMETERS and settings[key] == base[key]:
+                self.parameter_overrides.pop(key, None)
+        self.apply_workspace_parameters(settings)
+        if self.class_names != dialog.class_names:
+            self.update_project_classes(dialog.class_names, self.class_cmb.currentData() or 0)
+            self.set_predictions([], -1)
+            self.select_trained_model()
+            self.step_requested.emit(AutolabelSequence.IDLE)
+            self.inputs_changed.emit()
+        self.select_training_mode()
 
     # ---------------------------------------------------------------------------
     # 이미지 표시 효과
@@ -474,7 +611,7 @@ class MainWindow(MainUI):
     def on_open_image_folder_btn(self):
         """이미지 폴더 선택 창을 열고 현재 형식의 라벨을 함께 불러옵니다."""
         image_path = self.image_path_le.text()
-        start_path = Path(image_path).parent if image_path else config.ROOT
+        start_path = Path(image_path).parent if image_path else self.path_settings["images"]
         folder = QFileDialog.getExistingDirectory(self, "이미지 폴더 선택", str(start_path))
         if folder:
             self.load_folder(Path(folder), Path(folder), label_format=self.export_format_cmb.currentText())
@@ -530,7 +667,7 @@ class MainWindow(MainUI):
         selected = self.image_paths[self.current_image_index] if self.current_image_index >= 0 else None
 
         label_format = label_format or self.export_format_cmb.currentText()
-        class_names = [self.class_cmb.itemText(i) for i in range(self.class_cmb.count())]
+        class_names = [f"{i}: {name}" for i, name in enumerate(self.class_names)]
         worker = FolderWorker(
             image_dir,
             label_dir,
@@ -562,6 +699,9 @@ class MainWindow(MainUI):
             self.log("ERROR", f"폴더 로드 실패 · {worker.error}")
             return
 
+        if self.image_path_le.text() != str(image_dir):
+            self.anomaly_folder = None
+        self.anomaly_preview = None
         self.image_paths = worker.images
         for canvas in (self.image_canvas, self.review_canvas):
             canvas.clear_image()
@@ -599,8 +739,10 @@ class MainWindow(MainUI):
 
     def set_input_controls_enabled(self, enabled: bool) -> None:
         """프로젝트·폴더 선택, 후보 필터, 학습 설정과 재검색 조작의 사용 가능 여부를 바꿉니다."""
-        self.filter_frm.setEnabled(enabled)
-        for widget in (self.auto_settings_frm, self.open_project_btn,
+        self.open_settings_btn.setEnabled(enabled and not self.reviewing)
+        self.class_settings_btn.setEnabled(enabled and not self.reviewing)
+        self.candidate_filter_wgt.setEnabled(enabled)
+        for widget in (self.training_settings_wgt, self.open_project_btn,
                        self.open_image_folder_btn, self.explorer_image_folder_btn):
             widget.setEnabled(enabled)
         self.rescan_files_btn.setEnabled(enabled and bool(self.image_path_le.text()))
@@ -681,6 +823,8 @@ class MainWindow(MainUI):
                 self.image_indices.append(row)
                 self.totals.update(self.update_file_row(row))
         self.update_totals()
+        if self.review_mode == "anomaly":
+            self.refresh_anomaly_panel()
         if not self.reviewing and self.review_mode != "normal" and self.current_image_index not in self.image_indices:
             if self.image_indices:
                 self.show_image(self.image_indices[0])
@@ -726,7 +870,7 @@ class MainWindow(MainUI):
     # ---------------------------------------------------------------------------
     def show_image(self, idx: int, *, review_label_id: int | None = None, refresh: bool = False):
         """이미지를 전환합니다. 검수 전환 시 refresh로 같은 이미지의 라벨도 갱신합니다."""
-        if not 0 <= idx < len(self.image_paths) or (idx == self.current_image_index and not refresh):
+        if not 0 <= idx < len(self.image_paths) or (idx == self.current_image_index and not refresh and self.anomaly_preview is None):
             return
         img = self.image_paths[idx]
         if self.reviewing and img not in self.review_labels:
@@ -751,11 +895,10 @@ class MainWindow(MainUI):
         if not self.review_canvas.isHidden():
             self.show_review_overview()
         if self.reviewing:
-            if self.prediction_source != "pet_dino":
-                threshold = self.review_thresholds.get(img, self.confidence_slider.value() / 100)
-                with QSignalBlocker(self.confidence_slider):
-                    self.confidence_slider.setValue(round(threshold * 100))
-                self.confidence_value_lbl.setText(f"{threshold:.2f}")
+            threshold = self.review_thresholds[img]
+            with QSignalBlocker(self.confidence_slider):
+                self.confidence_slider.setValue(round(threshold * 100))
+            self.confidence_value_lbl.setText(f"{threshold:.2f}")
             self.review("confidence")
         else:
             self.update_navigation()
@@ -826,6 +969,8 @@ class MainWindow(MainUI):
     # ---------------------------------------------------------------------------
     @Slot(str)
     def on_window_requested(self, command: str) -> None:
+        if self.anomaly_preview and command in ("undo", "redo", "mark_normal"):
+            return
         match command:
             case "save":
                 self.save_labels_btn.click()
@@ -846,6 +991,12 @@ class MainWindow(MainUI):
 
     @Slot(str, int)
     def on_navigation_requested(self, target: str, value: int) -> None:
+        if target == "horizontal":
+            if self.review_mode == "anomaly":
+                self.move_anomaly_images(to_target=value > 0)
+            else:
+                self.on_canvas_requested("zoom" if value > 0 else "fit_region", value)
+            return
         if target == "image":
             (self.next_image_btn if value > 0 else self.prev_image_btn).click()
             return
@@ -857,14 +1008,26 @@ class MainWindow(MainUI):
         elif target == "by_mode":
             if self.review_mode == "anomaly":
                 (self.next_image_btn if value > 0 else self.prev_image_btn).click()
-            elif self.review_mode in ("grid", "label"):
-                self.move_review_region(value)
+            elif self.review_mode == "grid":
+                index = self.current_grid + value
+                count = self.grid_size ** 2
+                if not 0 <= index < count:
+                    previous = self.current_image_index
+                    (self.next_image_btn if value > 0 else self.prev_image_btn).click()
+                    if self.current_image_index == previous:
+                        return
+                    index = 0 if value > 0 else count - 1
+                self.move_review_region(index)
+            elif self.review_mode == "label":
+                self.move_review_label(value)
             else:
                 self.select_relative_label(value)
 
     @Slot(str, int)
     def on_canvas_requested(self, operation: str, value: int) -> None:
-        canvas = self.image_canvas
+        if self.review_mode == "anomaly" and operation not in ("zoom", "fit_region"):
+            return
+        canvas = self.display_canvas
         match operation:
             case "fit_region":
                 if canvas.isEnabled():
@@ -876,17 +1039,28 @@ class MainWindow(MainUI):
                     canvas.zoom_out()
             case "extend_height":
                 canvas.extend_selected_to_image_height()
-            case "delete_selected":
+            case "delete_selected_labels":
                 canvas.delete_labels(canvas.selected_label_ids)
+            case "delete_all_labels":
+                if not canvas.isEnabled() or canvas.is_overview:
+                    return
+                label_ids = [label_id for label_id, _, _ in canvas.get_labels()]
+                if label_ids and QMessageBox.question(
+                    self, "라벨 전체 삭제", f"현재 이미지의 라벨 박스 {len(label_ids)}개를 모두 삭제할까요?",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+                ) == QMessageBox.Yes:
+                    canvas.delete_labels(label_ids)
             case "width" | "height":
                 canvas.resize_selected_labels(value, vertical=operation == "height")
 
     @Slot(str, int)
     def on_class_requested(self, target: str, value: int) -> None:
+        if self.review_mode == "anomaly":
+            return
         if target == "digit":
             self._handle_class_digit(value)
         elif target == "drawing" and self.class_cmb.isEnabled() and 0 <= value < self.class_cmb.count():
-            self.class_cmb.setCurrentIndex(value)
+            self.class_cmb.setCurrentIndex(self.class_cmb.findData(value))
 
     def _handle_class_digit(self, digit: int) -> None:
         """숫자 키를 한 자리 또는 두 자리 클래스 ID로 조합합니다."""
@@ -943,31 +1117,58 @@ class MainWindow(MainUI):
                 group.setExclusive(True)
         else:
             self.review_mode_buttons[mode].setChecked(True)
+        if self.anomaly_preview is not None:
+            self.update_image_info(len(self.image_canvas.get_labels()))
         self.exit_review_mode_btn.setEnabled(mode != "normal")
         self.review_mode = mode
         self.review_mode_changed.emit(mode)
-        self.review_canvas.setVisible(mode in ("grid", "label"))
+        self.anomaly_preview = None
+        self.review_canvas.image_paths = self.image_paths
+        self.review_canvas.setVisible(mode != "normal")
+        self.image_canvas.setVisible(mode != "anomaly")
+        self.anomaly_panel.setVisible(mode == "anomaly")
         self.canvas_wgt.layout().activate()
         self.image_canvas.fit_rect = self.image_canvas._image_item.boundingRect()
         if mode in ("grid", "label"):
             self.current_grid = 0
             self.current_label_id = None
             self.show_review_overview()
+        elif mode == "anomaly":
+            self.refresh_anomaly_panel()
+            self.show_review_overview()
+            self.anomaly_panel.source_view.setFocus()
         elif mode == "normal":
             self.image_canvas.fit_region(self.image_canvas.fit_rect)
             self.image_canvas.setFocus()
 
+    @Slot(int)
+    def set_grid_size(self, size: int) -> None:
+        """검수 격자를 갱신하고 그리드 검수 중이면 첫 칸을 표시합니다."""
+        self.grid_size = size
+        self.review_canvas.grid_size = self.image_canvas.grid_size = size
+        if self.review_mode == "grid":
+            self.move_review_region(0)
+
     def show_review_overview(self) -> None:
         """현재 이미지와 라벨을 전체뷰에 맞추고 검수 영역을 표시합니다."""
+        self.anomaly_preview = None
+        self.review_canvas.image_paths = self.image_paths
         if not 0 <= self.current_image_index < len(self.image_paths):
             self.review_canvas.clear_image()
+            self.image_info_lbl.clear()
             return
+        self.update_image_info(len(self.image_canvas.get_labels()))
+        if self.review_mode == "anomaly":
+            self.anomaly_panel.highlight_source(self.image_paths[self.current_image_index])
         labels = self.image_canvas.get_labels()
         self.review_canvas.display_image(
             self.current_image_index, labels, fit_to_view=True
         )
         self.review_canvas.display_predictions(self._predictions_for_image(self.current_image_index))
-        self.move_review_region(0)
+        if self.review_mode == "grid":
+            self.move_review_region(self.current_grid)
+        elif self.review_mode == "label":
+            self.move_review_label(0)
 
     @Slot(list)
     def sync_overview_labels(self, labels: list[Label]) -> None:
@@ -993,63 +1194,196 @@ class MainWindow(MainUI):
             if ids:
                 canvas.select_label(ids[0 if step > 0 else -1])
 
-    def move_review_region(self, step: int) -> None:
-        """검수 순서로 이동하고 원본 이미지 픽셀 좌표의 표시 영역을 전달합니다."""
+    def _point_to_grid(self, point: QPointF) -> int:
+        """이미지 좌표에 해당하는 칸 번호를 반환합니다. 이미지 밖이면 -1입니다."""
+        bounds = self.review_canvas._image_item.boundingRect()
+        width, height = int(bounds.width()), int(bounds.height())
+        if not (0 <= point.x() < width and 0 <= point.y() < height):
+            return -1
+        n = self.grid_size
+        # 그리드 선을 정수 픽셀로 내림한 위치부터 다음 칸입니다.
+        col = ((int(point.x()) + 1) * n - 1) // width
+        row = ((int(point.y()) + 1) * n - 1) // height
+        return row * n + col if self.grid_order == "row" else col * n + row
+
+    def move_review_region(self, index: int) -> None:
+        """0부터 시작하는 칸 번호로 현재 이미지의 그리드 영역을 확대합니다."""
         image_item = self.image_canvas._image_item
         if self.current_image_index < 0 or image_item.pixmap().isNull():
             return
 
-        if self.review_mode == "grid":
-            n = self.grid_size
-            index = self.current_grid + step
-            if not 0 <= index < n * n:
-                previous = self.current_image_index
-                (self.next_image_btn if step > 0 else self.prev_image_btn).click()
-                if self.current_image_index == previous:
+        n = self.grid_size
+        if not 0 <= index < n * n:
+            return
+        self.current_grid = index
+        col, row = divmod(index, n)
+        if self.grid_order == "row":
+            col, row = row, col
+        bounds = image_item.boundingRect()
+        width, height = int(bounds.width()), int(bounds.height())
+        x, y = col * width // n, row * height // n
+        region = QRectF(x, y, (col + 1) * width // n - x, (row + 1) * height // n - y)
+        if not region.isEmpty():
+            self.review_region_requested.emit(region)
+
+    def move_review_label(self, step: int) -> None:
+        """검수 순서에 따라 라벨을 이동하고 해당 영역을 확대합니다."""
+        image_item = self.image_canvas._image_item
+        if self.current_image_index < 0 or image_item.pixmap().isNull():
+            return
+
+        rows = self.image_indices
+        pos = bisect_left(rows, self.current_image_index)
+        if step < 0 and (pos == len(rows) or rows[pos] != self.current_image_index):
+            pos -= 1
+        while 0 <= pos < len(rows):
+            idx = rows[pos]
+            path = self.image_paths[idx]
+            if self.reviewing:
+                threshold = self.review_thresholds.get(path, 0.0)
+                labels = [r.label for r in self.review_labels[path]
+                          if r.confidence is None or r.confidence >= threshold]
+            else:
+                labels = self.labels.get(path, [])
+            labels = sorted(labels, key=lambda label: (label[2][1], label[2][0], label[0]))
+            ids = [label[0] for label in labels]
+            target = 0 if step >= 0 else len(ids) - 1
+            if idx == self.current_image_index and self.current_label_id in ids:
+                target = ids.index(self.current_label_id) + step
+            if 0 <= target < len(ids):
+                label_id, _, bbox = labels[target]
+                if idx != self.current_image_index:
+                    self.show_image(idx, review_label_id=label_id)
                     return
-                index = 0 if step > 0 else n * n - 1
-            self.current_grid = index
-            col, row = divmod(index, n)
-            bounds = image_item.boundingRect()
-            width, height = int(bounds.width()), int(bounds.height())
-            x, y = col * width // n, row * height // n
-            region = QRectF(x, y, (col + 1) * width // n - x, (row + 1) * height // n - y)
-            if not region.isEmpty():
-                self.review_region_requested.emit(region)
-        elif self.review_mode == "label":
-            rows = self.image_indices
-            pos = bisect_left(rows, self.current_image_index)
-            if step < 0 and (pos == len(rows) or rows[pos] != self.current_image_index):
-                pos -= 1
-            while 0 <= pos < len(rows):
-                idx = rows[pos]
-                path = self.image_paths[idx]
-                if self.reviewing:
-                    threshold = self.review_thresholds.get(path, 0.0)
-                    labels = [r.label for r in self.review_labels[path]
-                              if r.confidence is None or r.confidence >= threshold]
-                else:
-                    labels = self.labels.get(path, [])
-                labels = sorted(labels, key=lambda label: (label[2][1], label[2][0], label[0]))
-                ids = [label[0] for label in labels]
-                target = 0 if step >= 0 else len(ids) - 1
-                if idx == self.current_image_index and self.current_label_id in ids:
-                    target = ids.index(self.current_label_id) + step
-                if 0 <= target < len(ids):
-                    label_id, _, bbox = labels[target]
-                    if idx != self.current_image_index:
-                        self.show_image(idx, review_label_id=label_id)
-                        return
-                    self.current_label_id = label_id
-                    region = QRectF(*bbox).adjusted(-150, -150, 150, 150)
-                    region = region.intersected(image_item.boundingRect())
-                    if not region.isEmpty():
-                        self.review_region_requested.emit(region)
-                    return
-                if step == 0:
-                    self.image_canvas.fit_region(image_item.boundingRect())
-                    return
-                pos += step
+                self.current_label_id = label_id
+                margin = self.parameter_overrides.get("review_margin", 150)
+                region = QRectF(*bbox).adjusted(-margin, -margin, margin, margin)
+                region = region.intersected(image_item.boundingRect())
+                if not region.isEmpty():
+                    self.review_region_requested.emit(region)
+                return
+            if step == 0:
+                self.image_canvas.fit_region(image_item.boundingRect())
+                return
+            pos += step
+
+    # ---------------------------------------------------------------------------
+    # 이상데이터 선별
+    # ---------------------------------------------------------------------------
+    def choose_anomaly_folder(self) -> None:
+        start = self.anomaly_folder or self.image_path_le.text()
+        folder = QFileDialog.getExistingDirectory(self, "이상데이터 폴더 선택", str(start))
+        if not folder:
+            return
+        target = Path(folder).resolve()
+        if self.image_path_le.text():
+            root = Path(self.image_path_le.text()).resolve()
+            if root.is_relative_to(target) or target.is_relative_to(root):
+                self.log("WARNING", "작업 폴더와 겹치지 않는 이상데이터 폴더를 선택하세요.")
+                return
+        self.anomaly_folder = target
+        self.refresh_anomaly_panel()
+        self.show_review_overview()
+
+    def refresh_anomaly_panel(self) -> None:
+        panel = self.anomaly_panel
+        panel.source_view.model().set_paths([self.image_paths[i] for i in self.image_indices])
+        targets = []
+        if self.anomaly_folder:
+            targets = sorted(path for depth in range(config.IMAGE_SCAN_DEPTH + 1)
+                             for path in self.anomaly_folder.glob("*/" * depth + "*")
+                             if path.suffix.lower() in config.IMAGE_EXTENSIONS and path.is_file())
+        panel.target_view.model().set_paths(targets)
+        panel.target_view.setToolTip(str(self.anomaly_folder or "이상데이터 폴더를 선택하세요."))
+
+    def show_anomaly_image(self, path: Path, from_target: bool) -> None:
+        """작업 이미지는 기존 탐색을 사용하고 대상 폴더 이미지는 전체뷰에서 미리 봅니다."""
+        if not from_target:
+            self.show_image(self.image_paths.index(path))
+            return
+        canvas = self.review_canvas
+        paths = self.anomaly_panel.target_view.model().paths
+        canvas.image_paths = paths
+        try:
+            canvas.display_image(paths.index(path), [], fit_to_view=True)
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.show_review_overview()
+            self.log("ERROR", str(exc))
+            return
+        self.anomaly_preview = path
+        self.image_info_lbl.setText(escape(path.name))
+
+    def move_anomaly_images(self, *, to_target: bool) -> None:
+        """선택한 이미지와 개별 라벨 파일을 반대편 폴더로 옮기고 작업 목록을 갱신합니다."""
+        if self.reviewing or not self.open_image_folder_btn.isEnabled() or not self.image_path_le.text():
+            return
+        paths = self.anomaly_panel.selected_paths(from_target=not to_target)
+        if not paths:
+            return
+        if self.anomaly_folder is None:
+            self.choose_anomaly_folder()
+            if self.anomaly_folder is None:
+                return
+        root = Path(self.image_path_le.text())
+        label_root = Path(self.label_path_le.text())
+        fmt = self.export_format_cmb.currentText()
+        if "MOT" in fmt or "COCO" in fmt or label_root.is_file():
+            self.log("WARNING", "폴더 이동은 이미지별 라벨 파일을 사용하는 데이터에서 지원합니다.")
+            return
+        if not self.save_changes():
+            return
+        old_index = self.current_image_index
+        source_root, dest_root = (root, self.anomaly_folder) if to_target else (self.anomaly_folder, root)
+        source_labels, dest_labels = (label_root, self.anomaly_folder) if to_target else (self.anomaly_folder, label_root)
+        moved = []
+        names = [f"{i}: {name}" for i, name in enumerate(self.class_names)]
+        for path in paths:
+            relative = path.relative_to(source_root)
+            target = dest_root / relative
+            try:
+                # 확장자만 다른 동명 이미지끼리 하나의 라벨 파일을 공유할 수 있습니다.
+                for image in (path, target):
+                    if image.parent.exists() and any(
+                        p != path and p.stem.casefold() == image.stem.casefold()
+                        and p.suffix.lower() in config.IMAGE_EXTENSIONS for p in image.parent.iterdir()
+                    ):
+                        raise ValueError(f"같은 이름의 이미지가 있습니다. {image.name}")
+                if not to_target:
+                    labels, files, _ = load_labels([path], source_labels, fmt, source_root, names)
+                move_image_files(path, target, source_labels / relative, dest_labels / relative)
+            except (OSError, ValueError) as exc:
+                self.log("ERROR", str(exc))
+                break
+            moved.append(target)
+            if to_target:
+                self.image_paths.remove(path)
+                for mapping in (self.labels, self.saved_labels, self.label_paths, self.track_ids,
+                                self.undo_history, self.redo_history):
+                    mapping.pop(path, None)
+                self.auto_labeled_images.discard(path)
+            else:
+                self.image_paths.insert(bisect_left(self.image_paths, target), target)
+                if path in labels:
+                    self.labels[target] = self.saved_labels[target] = labels[path]
+                    self.label_paths[target] = (dest_labels / relative).with_suffix(files[path].suffix)
+        if not moved:
+            return
+        self.reference_count = sum(len(labels) for img, labels in self.labels.items()
+                                   if img not in self.auto_labeled_images)
+        self.anomaly_preview = None
+        self.current_image_index = -1
+        self.review_canvas.image_paths = self.image_paths
+        self.set_predictions([], -1)
+        self.update_file_explorer()
+        if self.image_indices:
+            pos = bisect_left(self.image_indices, max(old_index, 0))
+            idx = self.image_indices[min(pos, len(self.image_indices) - 1)]
+            if not to_target and self.image_paths.index(moved[-1]) in self.image_indices:
+                idx = self.image_paths.index(moved[-1])
+            self.show_image(idx)
+        self.step_requested.emit(AutolabelSequence.IDLE)
+        self.inputs_changed.emit()
+        self.log("INFO", f"이미지 {len(moved)}장 이동 · {dest_root}")
 
     # ---------------------------------------------------------------------------
     # 라벨 편집과 실행 취소
@@ -1179,8 +1513,9 @@ class MainWindow(MainUI):
         self.generate_initial_labels_btn.setText("1. 초기 라벨 후보 생성")
         self.start_review_btn.setText("2. 검수 시작")
         self.start_auto_labeling_btn.setText("4. 오토라벨링 시작")
+        initial_ratio = self.parameter_overrides.get("initial_ratio", config.INITIAL_LABEL_RATIO)
         self.generate_initial_labels_btn.setToolTip(
-            f"PET-DINO · 초기 확정 목표 {ceil(len(self.image_paths) * config.INITIAL_LABEL_RATIO)}장 · 생성 후 잠금"
+            f"PET-DINO · 초기 확정 목표 {ceil(len(self.image_paths) * initial_ratio)}장 · 생성 후 잠금"
         )
         remaining = len(self.image_paths) - self.bank_image_count
         if not self.project_path:
@@ -1276,11 +1611,9 @@ class MainWindow(MainUI):
             if not review_indices:
                 self.log("INFO", "검수할 후보가 없습니다.")
                 return
-            threshold = (
-                config.PET_DINO_CONFIDENCE
-                if self.prediction_source == "pet_dino"
-                else self.confidence_slider.value() / 100
-            )
+            self._generation_confidence = self.confidence_slider.value()
+            threshold = self.parameter_overrides.get("user_confidence", 0.5)
+            self.image_canvas.set_view_margin(self.parameter_overrides.get("user_view_margin", 32))
             self.review_thresholds = {path: threshold for path in self.review_labels}
             self.image_indices = review_indices
             self.reviewing = True
@@ -1289,8 +1622,8 @@ class MainWindow(MainUI):
             self.current_label_id = None
             self.work_state_lbl.setText("REVIEW")
             self.auto_labeling_frm.setEnabled(False)
-            self.auto_settings_frm.setEnabled(False)
-            self.filter_frm.setEnabled(True)
+            self.training_settings_wgt.setEnabled(False)
+            self.candidate_filter_wgt.setEnabled(True)
             self.iou_slider.setEnabled(False)
             self.review_filter_index = self.file_filter_cmb.currentIndex()
             with QSignalBlocker(self.file_filter_cmb):
@@ -1302,6 +1635,7 @@ class MainWindow(MainUI):
             self.files_model.setHeaderData(1, Qt.Horizontal, "후보 라벨 수")
             for i in range(self._file_controls.count()):
                 self._file_controls.itemAt(i).widget().setEnabled(False)
+            self.class_settings_btn.setEnabled(False)
             self.open_settings_btn.setEnabled(False)
             self.cancel_pipeline_action.setEnabled(False)
             self.review_wgt.show()
@@ -1312,11 +1646,7 @@ class MainWindow(MainUI):
             return
         if action == "confidence":
             path = self.image_paths[self.current_image_index]
-            threshold = (
-                config.PET_DINO_CONFIDENCE
-                if self.prediction_source == "pet_dino"
-                else self.confidence_slider.value() / 100
-            )
+            threshold = self.confidence_slider.value() / 100
             previous = self.review_thresholds.get(path, threshold)
             visible = {r.label[0]: r.confidence is None or r.confidence >= threshold
                        for r in self.review_labels[path]}
@@ -1422,6 +1752,8 @@ class MainWindow(MainUI):
         self.reviewing = False
         self.final_review = False
         self.review_wgt.hide()
+        self.confidence_slider.setValue(self._generation_confidence)
+        self.image_canvas.set_view_margin(self.parameter_overrides.get("view_margin", 32))
         self.review_labels.clear()
         self.review_candidates.clear()
         self.review_thresholds.clear()
@@ -1495,7 +1827,7 @@ class MainWindow(MainUI):
     def select_trained_model(self) -> None:
         """최근 실행부터 프로젝트·클래스가 일치하는 가중치를 찾아 선택하고 모델 표시를 갱신합니다."""
         self.trained_model_path = None
-        folder = config.RUNS
+        folder = self.path_settings["runs"]
         if self.project_path:
             records = [*folder.glob("run_*/detector.json"),
                        *folder.glob("run_*/run_*/detector.json")]
@@ -1585,7 +1917,7 @@ class MainWindow(MainUI):
 
     def export_labels(self):
         export_mode = self.export_format_cmb.currentText()
-        export_folder = QFileDialog.getExistingDirectory(self, "내보낼 폴더 선택", self.label_path_le.text())
+        export_folder = QFileDialog.getExistingDirectory(self, "내보낼 폴더 선택", str(self.path_settings["exports"]))
         if not export_folder:
             return
 
@@ -1594,10 +1926,10 @@ class MainWindow(MainUI):
             case "YOLO (TXT)":
                 export_yolo(export_folder, image_root, self.image_paths, self.labels)
             case "Pascal VOC (XML)":
-                class_names = [self.class_cmb.itemText(i) for i in range(self.class_cmb.count())]
+                class_names = [f"{i}: {name}" for i, name in enumerate(self.class_names)]
                 export_pascal_voc(export_folder, image_root, self.image_paths, self.labels, class_names)
             case "COCO (JSON)":
-                class_names = [self.class_cmb.itemText(i) for i in range(self.class_cmb.count())]
+                class_names = [f"{i}: {name}" for i, name in enumerate(self.class_names)]
                 export_coco_json(export_folder, image_root, self.image_paths, self.labels, class_names, self.dataset_version)
             case "MOT Challenge (TXT)":
                 export_mot(export_folder, self.image_paths, self.labels, self.track_ids)
