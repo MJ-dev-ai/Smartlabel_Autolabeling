@@ -139,6 +139,8 @@ class MainUI(QWidget):
         """라벨링 창의 도구 모음, 오토라벨링 패널, 캔버스, 파일 탐색기와 상태 표시줄을 배치합니다."""
         super().__init__(parent)
         self.setObjectName("mainWgt")
+        self.setWindowTitle("Smart Labeling")
+        self.setWindowIcon(QIcon(str(ICONS / "app.svg")))
         available = self.screen().availableGeometry()
         self.resize(
             min(1500, available.width() - 32), min(900, available.height() - 64)
@@ -147,11 +149,6 @@ class MainUI(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(10, 10, 10, 4)
         root.setSpacing(10)
-        self.app_logo_lbl = QLabel()
-        self.app_logo_lbl.setAccessibleName("로고 영역")
-        self.app_logo_lbl.setFixedHeight(28)
-        self.app_logo_lbl.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        root.addWidget(self.app_logo_lbl)
 
         self.open_project_btn = button("프로젝트 열기", icon="project")
         self.open_image_folder_btn = button("이미지 폴더", icon="images")

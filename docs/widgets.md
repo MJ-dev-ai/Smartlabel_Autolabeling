@@ -42,7 +42,6 @@ App은 실행 시점에 화면 값을 복사해 [AutolabelPipeline과 RTDETRv4](
 
 | Python 속성 | Qt objectName | 타입 | 용도 |
 | --- | --- | --- | --- |
-| `self.app_logo_lbl` | `appLogoLbl` | `QLabel` | 앱 로고 |
 | `self.open_project_btn` | `openProjectBtn` | `QPushButton` | 프로젝트 열기 |
 | `self.open_image_folder_btn` | `openImageFolderBtn` | `QPushButton` | 이미지 폴더 선택 |
 | `self.open_label_folder_btn` | `openLabelFolderBtn` | `QPushButton` | 라벨 폴더 선택 |
