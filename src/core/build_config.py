@@ -399,6 +399,9 @@ class RTDETRConfig:
         Confidence, IoU 임계값 등의 설정을 포함합니다.
     """
 
+    train: DataConfig
+    val: DataConfig
+
     @classmethod
     def from_selection(
         cls, mode: str = "default", model_size: str = "S", imgsz: int = 544,
@@ -444,7 +447,7 @@ class RTDETRConfig:
         files = [RTDETR_CONFIGS / "defaults.yml"]
         if path is not None:
             files.append(path)
-        # include 파일을 먼저 읽고 해당 파일의 설정을 덮어씁니다.
+        # defaults 파일을 먼저 읽고 해당 파일의 설정을 덮어씁니다.
         pending = list(reversed(files))
         while pending:
             source = pending.pop()
@@ -452,7 +455,7 @@ class RTDETRConfig:
                 with source.open(encoding="utf-8") as file:
                     settings = yaml.safe_load(file)
                 if not isinstance(settings, dict):
-                    raise ValueError(f"설정 YAML은 매핑이어야 합니다: {source}")
+                    raise ValueError(f"설정 YAML은 dict 객체여야 합니다: {source}")
                 includes = settings.pop("__include__", [])
                 pending.append(settings)
                 pending.extend(source.parent / name for name in reversed(includes))

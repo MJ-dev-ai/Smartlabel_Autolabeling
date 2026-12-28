@@ -22,7 +22,7 @@ class SettingsWindow(SettingsUI):
         resolutions = parent.image_size_cmb
         for i in range(resolutions.count()):
             self.choices["imgsz"].addItem(resolutions.itemText(i), resolutions.itemData(i))
-        for key, value in parameters.items():
+        for key, value in (parameters | {"theme": parent.theme_mode}).items():
             if key in self.choices:
                 combo = self.choices[key]
                 combo.setCurrentIndex(combo.findData(value))
@@ -31,7 +31,7 @@ class SettingsWindow(SettingsUI):
         self.load_shortcuts()
         self.connect_ui()
         self.shortcut_list.setCurrentRow(0)
-        self.select_parameter("라벨링" if item == "class" else "PET-DINO 설정")
+        self.select_parameter("라벨링" if item == "class" else "일반")
 
     def connect_ui(self) -> None:
         for key, button in self.path_buttons.items():

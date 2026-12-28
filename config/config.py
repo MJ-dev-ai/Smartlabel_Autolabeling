@@ -16,7 +16,7 @@ UI = SRC / "ui"
 ASSETS = ROOT / "assets"
 ICONS = ASSETS / "icons"
 APP_ICON = ICONS / "app.svg"
-STYLESHEET = UI / "smartlabel.qss"
+THEME_STYLESHEETS = {"light": UI / "smartlabel_light.qss", "dark": UI / "smartlabel.qss"}
 
 # Configuration Paths
 CONFIG = ROOT / "config"

@@ -36,7 +36,9 @@ from torchvision.ops import batched_nms, clip_boxes_to_image
 
 from config import config
 
-from src.core.prepare_pipeline import PreparePipeline
+from src.core.prepare_pipeline import (
+    apply_dataset_review, prepare_dataset, prepare_training_config, prepare_visual_prompts,
+)
 from src.core.dataset_bank import DatasetBank, DatasetRecords
 from src.core.label_io import Label, create_review_csv
 from src.model.pet_dino.pet_dino import PETDINO
@@ -87,7 +89,7 @@ NEXT_STEPS = {
 # ---------------------------------------------------------------------------
 # 오토라벨링 실행
 # ---------------------------------------------------------------------------
-class AutolabelPipeline(QObject, PreparePipeline):
+class AutolabelPipeline(QObject):
     """
     오토라벨링 진행 파이프라인입니다.
 
@@ -100,11 +102,11 @@ class AutolabelPipeline(QObject, PreparePipeline):
     error_occurred = Signal(str)
     progress_changed = Signal(int, int)
     predictions_ready = Signal(object, int)
+    dataset_updated = Signal(int, int)
+    full_labels_ready = Signal(int, object, str)
     review_completed = Signal(int, int)
     training_finished = Signal(object)
-    full_labels_ready = Signal(int, object, str)
     full_labeling_finished = Signal(object)
-    dataset_updated = Signal(int, int)
 
     def __init__(self, actions: dict[AutolabelSequence, Callable[..., None]] | None = None) -> None:
         """
@@ -120,7 +122,63 @@ class AutolabelPipeline(QObject, PreparePipeline):
         self.bank: DatasetBank | None = None
         self.reviewed_images: set[Path] = set()
         self.pet_dino: PETDINO | None = None
+        self.pet_dino_paths: tuple[Path, Path] | None = None
         self.detector: RTDETRv4 | None = None
+
+    def prepare_dataset(
+        self, step: AutolabelSequence, records: DatasetRecords | None = None,
+        options: dict | None = None,
+    ) -> None:
+        """단계에 맞게 데이터셋을 갱신하고 확정 라벨과 분할 크기를 알립니다."""
+        options = options or {}
+        if step in (S.PROMPT_GENERATE, S.TRAIN):
+            if self.bank is not None and (self.prev_step != S.READY or records is None):
+                return
+            if records is None:
+                raise ValueError("데이터셋 초기화에 이미지 레코드가 필요합니다.")
+            self.bank = prepare_dataset(records, options)
+        elif step == S.REVIEW:
+            if self.bank is None:
+                raise ValueError("검수할 데이터셋이 필요합니다.")
+            self.reviewed_images = apply_dataset_review(self.bank, records or {}, options)
+            if options.get("finalize"):
+                for idx, record in enumerate(self.bank.records):
+                    if record.image_path in self.reviewed_images:
+                        self.full_labels_ready.emit(idx, record.labels.copy(), "confirmed")
+        else:
+            return
+        split = self.bank.current_split
+        self.dataset_updated.emit(self.bank.current_version, len(split.train_indices) + len(split.val_indices))
+
+    def prepare_pet_dino(self, options: dict) -> PETDINO:
+        """PET-DINO를 준비하고 현재 확정 박스를 이번 추론의 시각 프롬프트로 등록합니다."""
+        paths = (options["prompt_weights"], options["bert_path"])
+        if self.pet_dino is None or self.pet_dino_paths != paths:
+            self.pet_dino = None
+            self.pet_dino = PETDINO(*paths)
+            self.pet_dino_paths = paths
+        prepare_visual_prompts(self.pet_dino, self.bank, options.get("prompt_margin", 0))
+        return self.pet_dino
+
+    # ---------------------------------------------------------------------------
+    # RT-DETR 준비
+    # ---------------------------------------------------------------------------
+    def prepare_rtdetr(self, options: dict, *, train_size: int | None = None) -> RTDETRv4:
+        """추론 가중치를 준비하거나, 학습 이미지 수에 맞춰 학습 회차의 모델을 구성합니다."""
+        if train_size is None:
+            if self.detector is None:
+                self.detector = RTDETRv4.from_checkpoint(options["weights"])
+            else:
+                self.detector.prepare_inference(options["weights"])
+            return self.detector
+
+        cfg = prepare_training_config(options, train_size)
+        if options["weights"] and self.detector is not None:
+            if self.detector.reuse_for_training(cfg, options["weights"]):
+                return self.detector
+        self.detector = None
+        self.detector = RTDETRv4(cfg)
+        return self.detector
 
     @Slot(AutolabelSequence, object, object)
     def run(self, step: AutolabelSequence, records: DatasetRecords | None = None, options=None) -> None:

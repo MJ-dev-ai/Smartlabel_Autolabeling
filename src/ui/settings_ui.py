@@ -56,6 +56,31 @@ class SettingsUI(QDialog):
         self.key_edits = {}
         self.choices = {}
 
+        self._add_parameter_group("프로젝트 환경")
+        general = self._add_page(self.parameter_list, self.parameter_pages, "일반")
+        self._add_choice(general, "theme", "화면 테마", [
+            ("라이트", "light"), ("다크", "dark"), ("시스템 설정 따르기", "system"),
+        ])
+        form = self._add_page(self.parameter_list, self.parameter_pages, "경로")
+        self.path_edits = {}
+        self.path_buttons = {}
+        for key, title in (
+            ("runs", "새 실행 결과 폴더"), ("logs", "로그 폴더"),
+            ("projects", "프로젝트 열기 폴더"), ("images", "이미지 열기 기본 폴더"),
+            ("exports", "라벨 내보내기 기본 폴더"), ("models", "RT-DETR 가중치 폴더"),
+            ("prompt_weights", "PET-DINO 가중치 파일"), ("bert_path", "BERT 모델 폴더"),
+        ):
+            row = QHBoxLayout()
+            field = QLineEdit(readOnly=True)
+            field.setAccessibleName(title)
+            button = QPushButton("찾기")
+            button.setAccessibleName(f"{title} 찾기")
+            row.addWidget(field, 1)
+            row.addWidget(button)
+            form.addRow(title, row)
+            self.path_edits[key] = field
+            self.path_buttons[key] = button
+
         self._add_parameter_group("라벨링·검수")
         self.add_class_btn = QPushButton("추가")
         labeling_form = self._add_page(self.parameter_list, self.parameter_pages, "라벨링")
@@ -126,27 +151,6 @@ class SettingsUI(QDialog):
                 field.setAccessibleName(text)
                 form.addRow(text, field)
                 self.fields[key] = field
-
-        self._add_parameter_group("프로젝트 환경")
-        form = self._add_page(self.parameter_list, self.parameter_pages, "경로")
-        self.path_edits = {}
-        self.path_buttons = {}
-        for key, title in (
-            ("runs", "새 실행 결과 폴더"), ("logs", "로그 폴더"),
-            ("projects", "프로젝트 열기 폴더"), ("images", "이미지 열기 기본 폴더"),
-            ("exports", "라벨 내보내기 기본 폴더"), ("models", "RT-DETR 가중치 폴더"),
-            ("prompt_weights", "PET-DINO 가중치 파일"), ("bert_path", "BERT 모델 폴더"),
-        ):
-            row = QHBoxLayout()
-            field = QLineEdit(readOnly=True)
-            field.setAccessibleName(title)
-            button = QPushButton("찾기")
-            button.setAccessibleName(f"{title} 찾기")
-            row.addWidget(field, 1)
-            row.addWidget(button)
-            form.addRow(title, row)
-            self.path_edits[key] = field
-            self.path_buttons[key] = button
 
         self.shortcut_forms = {}
         for title in ("파일", "라벨 편집", "화면", "탐색", "클래스"):

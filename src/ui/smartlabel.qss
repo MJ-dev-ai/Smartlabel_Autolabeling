@@ -10,17 +10,17 @@ QComboBox:hover { border: 1px solid #707070; }
 QComboBox { padding-right: 32px; }
 QComboBox::drop-down { subcontrol-origin: border; subcontrol-position: top right; width: 28px; border-left: 1px solid #555555; background-color: #454545; }
 QComboBox::drop-down:hover { background-color: #575757; }
-QComboBox::down-arrow { image: url("ICON_DIR/spin_dn.svg"); width: 10px; height: 7px; }
-QComboBox::down-arrow:on { image: url("ICON_DIR/spin_up.svg"); }
+QComboBox::down-arrow { image: url("ICON_DIR/dark/spin_dn.svg"); width: 10px; height: 7px; }
+QComboBox::down-arrow:on { image: url("ICON_DIR/dark/spin_up.svg"); }
 QComboBox QAbstractItemView { background-color: #3c3c3c; color: #e0e0e0; selection-background-color: #0d7377; border: 1px solid #555555; }
 QSpinBox, QDoubleSpinBox { background-color: #3c3c3c; color: #e0e0e0; border: 1px solid #555555; padding: 2px 2px 2px 4px; border-radius: 0; }
 QSpinBox:hover, QDoubleSpinBox:hover { border: 1px solid #707070; }
 QSpinBox::up-button, QDoubleSpinBox::up-button { subcontrol-origin: border; subcontrol-position: top right; width: 18px; border-left: 1px solid #555555; background-color: #4a4a4a; border-top-right-radius: 0; }
 QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover { background-color: #606060; }
-QSpinBox::up-arrow, QDoubleSpinBox::up-arrow { image: url("ICON_DIR/spin_up.svg"); width: 5px; height: 4px; }
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow { image: url("ICON_DIR/dark/spin_up.svg"); width: 5px; height: 4px; }
 QSpinBox::down-button, QDoubleSpinBox::down-button { subcontrol-origin: border; subcontrol-position: bottom right; width: 18px; border-left: 1px solid #555555; background-color: #4a4a4a; border-bottom-right-radius: 0; }
 QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover { background-color: #606060; }
-QSpinBox::down-arrow, QDoubleSpinBox::down-arrow { image: url("ICON_DIR/spin_dn.svg"); width: 5px; height: 4px; }
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow { image: url("ICON_DIR/dark/spin_dn.svg"); width: 5px; height: 4px; }
 QCheckBox { color: #e0e0e0; spacing: 5px; }
 QCheckBox::indicator { width: 18px; height: 18px; margin-right: 2px; border: 1px solid #555555; border-radius: 0; background-color: #3c3c3c; }
 QCheckBox::indicator:hover { border: 1px solid #707070; }
@@ -119,3 +119,18 @@ QWidget#mainWgt { font-size: 10pt; }
     background-color: #0d7377; border-color: #13888c; color: white;
 }
 #autoLabelingBodyWgt QPushButton[accent="true"]:enabled:hover { background-color: #11868a; }
+
+QPushButton[iconName="fit"] { qproperty-icon: url("ICON_DIR/dark/fit.svg"); }
+QPushButton[iconName="images"] { qproperty-icon: url("ICON_DIR/dark/images.svg"); }
+QPushButton[iconName="labels"] { qproperty-icon: url("ICON_DIR/dark/labels.svg"); }
+QPushButton[iconName="next"] { qproperty-icon: url("ICON_DIR/dark/next.svg"); }
+QPushButton[iconName="previous"] { qproperty-icon: url("ICON_DIR/dark/previous.svg"); }
+QPushButton[iconName="project"] { qproperty-icon: url("ICON_DIR/dark/project.svg"); }
+QPushButton[iconName="save"] { qproperty-icon: url("ICON_DIR/dark/save.svg"); }
+QPushButton[iconName="settings"] { qproperty-icon: url("ICON_DIR/dark/settings.svg"); }
+QPushButton[iconName="zoom_in"] { qproperty-icon: url("ICON_DIR/dark/zoom_in.svg"); }
+QPushButton[iconName="zoom_out"] { qproperty-icon: url("ICON_DIR/dark/zoom_out.svg"); }
+QLabel[state="WARNING"], QLabel[state="ERROR"] { color: #ff4747; }
+QLabel[state="TRAINING"] { color: #5badff; }
+QLabel[state="REVIEWING"] { color: #ffbe48; }
+QLabel[state="AUTO_LABELING"] { color: #46d7a0; }

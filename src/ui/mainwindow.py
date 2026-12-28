@@ -36,7 +36,7 @@ from src.core.logger import logger
 from src.core.ui_worker import FolderWorker
 from src.core.build_config import PROJECT_PARAMETERS, PROJECT_PATHS, RTDETRConfig, load_project, read_project, update_combos
 from src.ui.main_ui import MainUI
-from src.ui.workspace_actions import WorkspaceShortcuts
+from src.ui.workspace_shortcuts import WorkspaceShortcuts
 from src.ui.settings import SettingsWindow
 
 
@@ -444,6 +444,7 @@ class MainWindow(MainUI):
             self.model_path_le.setText(str(self.path_settings["runs"]))
             self.select_trained_model()
         settings = dialog.parameters.copy()
+        self.set_theme(settings.pop("theme"))
         resolution = self.image_size_cmb.findData(settings.pop("imgsz"))
         if resolution >= 0:
             self.image_size_cmb.setCurrentIndex(resolution)

@@ -2,7 +2,7 @@
 
 import sys
 
-from PySide6.QtCore import QEvent, QSize, Qt
+from PySide6.QtCore import QEvent, QSettings, QSize, Qt
 from PySide6.QtGui import QIcon, QPainter, QShortcut, QStandardItemModel
 from PySide6.QtWidgets import (
     QApplication,
@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from config.config import APP_ICON, ICONS, STYLESHEET
+from config.config import APP_ICON, ICONS, THEME_STYLESHEETS
 from src.ui.anomaly_panel import AnomalyPanel
 from src.ui.image_canvas import ImageCanvas
 
@@ -38,15 +38,6 @@ from src.ui.image_canvas import ImageCanvas
 # ---------------------------------------------------------------------------
 class StatusLabel(QLabel):
     """상태 문자열 앞에 해당 상태의 색상을 표시합니다."""
-
-    COLORS = {
-        "IDLE": "#ffffff",
-        "WARNING": "#ff4747",
-        "ERROR": "#ff4747",
-        "TRAINING": "#5badff",
-        "REVIEWING": "#ffbe48",
-        "AUTO_LABELING": "#46d7a0",
-    }
 
     def __init__(self):
         """현재 작업 상태를 색상과 점으로 표시할 라벨을 IDLE 상태로 만듭니다."""
@@ -59,8 +50,9 @@ class StatusLabel(QLabel):
 
     def setText(self, text: str) -> None:
         """작업 상태 문자열에 맞는 색상을 적용하고 상태 문구를 표시합니다."""
-        color = self.COLORS.get(text.strip().upper(), "#bcbcbc")
-        self.setStyleSheet(f"color: {color};")
+        self.setProperty("state", text.strip().upper())
+        self.style().unpolish(self)
+        self.style().polish(self)
         super().setText(text)
 
     def paintEvent(self, event):
@@ -89,7 +81,8 @@ def button(text: str, accent: bool = False, *, icon: str = "") -> QPushButton:
     obj = QPushButton(text)
     obj.setProperty("accent", accent)
     if icon:
-        obj.setIcon(QIcon(str(ICONS / f"{icon}.svg")))
+        obj.setProperty("iconName", icon)
+        obj.setIcon(QIcon(str(ICONS / "dark" / f"{icon}.svg")))
         obj.setIconSize(QSize(18, 18))
     return obj
 
@@ -287,9 +280,31 @@ class MainUI(QWidget):
                 continue
             first, *rest = name.split("_")
             obj.setObjectName(first + "".join(word.capitalize() for word in rest))
-        self.setStyleSheet(
-            STYLESHEET.read_text(encoding="utf-8").replace("ICON_DIR", ICONS.as_posix())
-        )
+        self.theme_settings = QSettings("SmartLabeling", "SmartLabeling")
+        mode = self.theme_settings.value("appearance/theme", "light")
+        self.theme_mode = mode if mode in ("light", "dark", "system") else "light"
+        hints = QApplication.styleHints()
+        hints.colorSchemeChanged.connect(self._apply_theme)
+        self._apply_theme(hints.colorScheme())
+
+    def set_theme(self, mode: str) -> None:
+        """선택한 테마를 적용하고 다음 실행을 위해 저장합니다."""
+        if mode == self.theme_mode:
+            return
+        self.theme_mode = mode
+        self.theme_settings.setValue("appearance/theme", mode)
+        self._apply_theme(QApplication.styleHints().colorScheme())
+
+    def _apply_theme(self, scheme: Qt.ColorScheme) -> None:
+        """시스템 모드에서는 현재 운영체제의 색 구성표를 따릅니다."""
+        theme = self.theme_mode
+        if theme == "system":
+            theme = "dark" if scheme == Qt.ColorScheme.Dark else "light"
+        if getattr(self, "_active_theme", None) == theme:
+            return
+        stylesheet = THEME_STYLESHEETS[theme].read_text(encoding="utf-8")
+        self.setStyleSheet(stylesheet.replace("ICON_DIR", ICONS.as_posix()))
+        self._active_theme = theme
 
     def _build_controls(self) -> None:
         """오토라벨링 단계 버튼, 후보 필터와 학습 설정을 담은 왼쪽 설정 패널을 만듭니다."""
