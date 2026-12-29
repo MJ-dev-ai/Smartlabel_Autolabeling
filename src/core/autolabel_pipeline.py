@@ -76,7 +76,7 @@ S = AutolabelSequence
 # 현재 Step에서 갈 수 있는 다음 Step의 종류
 NEXT_STEPS = {
     S.IDLE: {S.IDLE, S.READY},
-    S.READY: {S.PROMPT_GENERATE, S.TRAIN},
+    S.READY: {S.PROMPT_GENERATE, S.TRAIN, S.MODEL_GENERATE},
     S.PROMPT_GENERATE: {S.REVIEW},
     S.MODEL_GENERATE: {S.REVIEW},
     S.REVIEW: {S.TRAIN},
@@ -131,7 +131,7 @@ class AutolabelPipeline(QObject):
     ) -> None:
         """단계에 맞게 데이터셋을 갱신하고 확정 라벨과 분할 크기를 알립니다."""
         options = options or {}
-        if step in (S.PROMPT_GENERATE, S.TRAIN):
+        if step in (S.PROMPT_GENERATE, S.TRAIN, S.MODEL_GENERATE):
             if self.bank is not None and (self.prev_step != S.READY or records is None):
                 return
             if records is None:
@@ -166,10 +166,9 @@ class AutolabelPipeline(QObject):
     def prepare_rtdetr(self, options: dict, *, train_size: int | None = None) -> RTDETRv4:
         """추론 가중치를 준비하거나, 학습 이미지 수에 맞춰 학습 회차의 모델을 구성합니다."""
         if train_size is None:
-            if self.detector is None:
+            if self.detector is None or not self.detector.uses_checkpoint(options["weights"]):
+                self.detector = None
                 self.detector = RTDETRv4.from_checkpoint(options["weights"])
-            else:
-                self.detector.prepare_inference(options["weights"])
             return self.detector
 
         cfg = prepare_training_config(options, train_size)
@@ -252,8 +251,7 @@ class AutolabelPipeline(QObject):
                     self.training_finished.emit(info)
 
                 case S.MODEL_GENERATE:
-                    if self.bank is None:
-                        raise ValueError("후보 생성 또는 학습 단계에서 준비한 데이터셋이 필요합니다.")
+                    self.prepare_dataset(step, records, options)
                     targets = self.bank.select_generation_targets(options.get("generation_ratio", config.AUTOLABEL_ROUND_RATIO))
                     if not targets:
                         raise ValueError("추론할 미라벨 이미지가 없습니다.")

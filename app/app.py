@@ -74,7 +74,7 @@ class App(QApplication):
         window = self.window
         if (self.pending_step is None and AutolabelSequence.READY in window.available_steps
                 and window.project_path is not None and window.image_paths
-                and window.reference_count > 0):
+                and (window.reference_count > 0 or window.trained_model_path is not None)):
             self.request_step(AutolabelSequence.READY)
 
     @Slot(AutolabelSequence)
@@ -136,7 +136,6 @@ class App(QApplication):
             if step == seq.TRAIN:
                 options["models_dir"] = window.path_settings["models"]
                 options["selection"] = dict(
-                    mode=window.training_mode_cmb.currentData(),
                     model_size=window.model_cmb.currentData(),
                     imgsz=window.image_size_cmb.currentData(),
                     classes=window.class_names.copy(),
@@ -181,10 +180,10 @@ class App(QApplication):
             needs_model = True
             window.image_canvas.setEnabled(False)
         if step in (seq.PROMPT_GENERATE, seq.MODEL_GENERATE, seq.TRAIN, seq.FULL_LABELING):
-            runtime = window.training_modes[window.training_mode_cmb.currentData()].runtime
+            runtime = window.model_configs[window.model_cmb.currentData()].runtime
             options.update(validation_ratio=runtime.validation_ratio, seed=config.RANDOM_SEED)
         if step == seq.REVIEW:
-            runtime = window.training_modes[window.training_mode_cmb.currentData()].runtime
+            runtime = window.model_configs[window.model_cmb.currentData()].runtime
             options = dict(validation_ratio=runtime.validation_ratio, seed=config.RANDOM_SEED)
             records = window.dataset_records(review=True)
             options["finalize"] = window.final_review
@@ -270,6 +269,8 @@ class App(QApplication):
         self.completed_step = step
         if finished in (AutolabelSequence.IDLE, AutolabelSequence.FINISH):
             self.run_dir = None
+        if step == AutolabelSequence.IDLE:
+            self.window.model_selection_locked = False
         self.window.stop_autolabeling_btn.setEnabled(False)
         self.window.stop_autolabeling_btn.setText("중지")
         if self.pipeline.stop_requested.is_set():
@@ -306,10 +307,7 @@ class App(QApplication):
         if finished != AutolabelSequence.FULL_LABELING and step in (AutolabelSequence.IDLE, AutolabelSequence.FINISH):
             self.window.processed_images_title_lbl.setText("처리 이미지")
             self.window.update_progress(0, 0)
-        if finished == step == AutolabelSequence.TRAIN:
-            self.window.select_trained_model()
-        else:
-            self.window.update_labeling_panel()
+        self.window.update_labeling_panel()
         if finished == AutolabelSequence.FULL_LABELING:
             self.window.update_navigation()
             if self.window.final_review and self.window.predictions and not self.pipeline.stop_requested.is_set():

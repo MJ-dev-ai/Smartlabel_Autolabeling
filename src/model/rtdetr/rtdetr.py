@@ -441,6 +441,12 @@ class RTDETRv4(nn.Module):
     # ---------------------------------------------------------------------------
     # 추론
     # ---------------------------------------------------------------------------
+    def uses_checkpoint(self, weights: Path) -> bool:
+        """현재 추론 모델이 같은 체크포인트 파일에서 로드됐는지 확인합니다."""
+        path = Path(weights).resolve()
+        stat = path.stat()
+        return self._inference_weights == (path, stat.st_mtime_ns, stat.st_size)
+
     def prepare_inference(self, weights: Path) -> None:
         """선택한 가중치를 적용하고 학습 자원을 정리합니다. 같은 파일은 재로드하지 않습니다."""
         path = Path(weights).resolve()

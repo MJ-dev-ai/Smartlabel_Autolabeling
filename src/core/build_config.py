@@ -81,7 +81,7 @@ def read_project(path: Path) -> tuple[str, list[str], dict, dict, dict]:
 def update_combos(combos: dict) -> dict:
     """프로젝트에 지정한 순서로 콤보박스 값과 표시명을 구성한다."""
     choices = {}
-    for key in ("model", "training_mode", "image_size"):
+    for key in ("model", "image_size"):
         section = combos.get(key)
         if not isinstance(section, dict):
             raise ValueError(f"combos.{key} 설정이 필요합니다.")

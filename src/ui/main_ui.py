@@ -388,7 +388,7 @@ class MainUI(QWidget):
         self.start_retrain_btn.setToolTip("저장된 라벨로 검출 모델을 학습하고 가중치를 저장합니다.")
         form.addWidget(self.start_retrain_btn)
         form.addWidget(self.start_auto_labeling_btn)
-        self.finish_labeling_btn = button("라벨링 종료")
+        self.finish_labeling_btn = button("남은 이미지 전체 검출")
         self.finish_labeling_btn.setToolTip(
             "현재 회차의 학습 완료 후 실행합니다. 확정 라벨을 유지하고 나머지를 자동 라벨링하며, 저장은 저장 버튼으로 합니다."
         )
@@ -440,19 +440,24 @@ class MainUI(QWidget):
         form.setSpacing(6)
         self.model_lbl = label("검출 모델")
         self.model_cmb = QComboBox()
-        self.training_mode_cmb = QComboBox()
         self.image_size_cmb = QComboBox()
+        for combo in (self.model_cmb, self.image_size_cmb):
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.detector_weights_le = QLineEdit(readOnly=True)
+        self.browse_weights_btn = QPushButton("…")
+        self.browse_weights_btn.setFixedWidth(32)
+        self.browse_weights_btn.setAccessibleName("학습 모델 불러오기")
+        self.browse_weights_btn.setToolTip("학습된 RT-DETRv4 체크포인트 불러오기")
         fields = (
             (self.model_lbl, self.model_cmb),
-            (label("학습 모드"), self.training_mode_cmb),
+            (label("모델 경로"), self.detector_weights_le, self.browse_weights_btn),
             (label("입력 해상도"), self.image_size_cmb),
         )
-        width = max(title.sizeHint().width() for title, _ in fields)
-        for title, combo in fields:
+        width = max(field[0].sizeHint().width() for field in fields)
+        for title, control, *buttons in fields:
             title.setFixedWidth(width)
-            combo.setAccessibleName(title.text())
-            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-            row(form, title, combo).setStretch(1, 1)
+            control.setAccessibleName(title.text())
+            row(form, title, control, *buttons).setStretch(1, 1)
         self.model_path_lbl = label("작업 저장 경로", "muted")
         form.addWidget(self.model_path_lbl)
         self.model_path_le = QLineEdit(readOnly=True)

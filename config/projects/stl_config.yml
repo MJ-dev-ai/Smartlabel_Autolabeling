@@ -79,19 +79,6 @@ effects:
 # 오토라벨링 선택지 및 기본값
 # ---------------------------------------------------------------------------
 combos:
-    model:
-        default: M
-        options:
-            S: RT-DETRv4-S
-            M: RT-DETRv4-M
-            L: RT-DETRv4-L
-
-    # 학습 모드에 따라 검출 모델을 자동 설정합니다.
-    # Fast=S, Default=M, Accurate=L.
-    training_mode:
-        default: Default
-        options: [Default, Fast, Accurate]
-
     image_size:
         default: 544
         options: [544, 640, 960, 1280]

@@ -2,6 +2,7 @@
 
 import json
 import logging
+import pickle
 from bisect import bisect_left
 from collections import Counter
 from dataclasses import dataclass
@@ -11,6 +12,7 @@ from itertools import chain
 from math import ceil, isclose
 from pathlib import Path
 
+import torch
 import yaml
 from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QAction, QKeySequence, QShortcut, QStandardItem
@@ -99,9 +101,10 @@ class MainWindow(MainUI):
         self.review_undo = {}
         self.review_redo = {}
         self.trained_model_path: Path | None = None
+        self.model_selection_locked = False
         self.project_path: Path | None = None
         self.class_names: list[str] = []
-        self.training_modes: dict[str, RTDETRConfig] = {}
+        self.model_configs: dict[str, RTDETRConfig] = {}
         self.available_steps: frozenset[AutolabelSequence] = frozenset()
         self.path_settings = PROJECT_PATHS.copy()
         self.parameter_overrides = {}
@@ -131,7 +134,8 @@ class MainWindow(MainUI):
         self.confidence_slider.setToolTip("RT-DETR 후보의 최소 신뢰도입니다. PET-DINO 초기 후보는 설정 창의 최소 신뢰도를 사용합니다.")
         self.iou_slider.setValue(45)
         self.model_path_le.setText(str(self.path_settings["runs"]))
-        self.training_mode_cmb.currentIndexChanged.connect(self.select_training_mode)
+        self.model_cmb.currentIndexChanged.connect(self.on_model_size_changed)
+        self.browse_weights_btn.clicked.connect(self.choose_detector_weights)
         self.image_size_cmb.setToolTip("해상도가 높을수록 GPU 메모리 사용량이 늘어납니다.")
         self.filter_files()
         self.start_review_btn.setText("검수 시작")
@@ -287,7 +291,7 @@ class MainWindow(MainUI):
                     raise ValueError(f"settings.shortcuts.{key} 형식을 확인하세요.")
                 bindings[key] = [QKeySequence.fromString(v, QKeySequence.PortableText) for v in values]
             self.shortcuts.validate_bindings(bindings)
-            if combos or not self.training_mode_cmb.count():
+            if combos or not self.model_cmb.count():
                 self.setup_project_combos(combos)
             if paths["logs"] != logger.log_dir.parent:
                 logger.set_directory(paths["logs"])
@@ -334,63 +338,77 @@ class MainWindow(MainUI):
         self.class_info_lbl.setToolTip("\n".join(class_names))
 
     def setup_project_combos(self, combos: dict) -> None:
-        """프로젝트 설정의 모델·학습 모드·해상도 선택지를 읽어 콤보박스를 채우고 기본값을 선택합니다."""
-        widgets = {
-            "model": self.model_cmb,
-            "training_mode": self.training_mode_cmb,
-            "image_size": self.image_size_cmb,
-        }
-        combos = {key: value for key, value in combos.items() if key != "checkpoint"}
+        """프로젝트의 검출 모델 크기와 해상도를 구성합니다."""
+        widgets = {"model": self.model_cmb, "image_size": self.image_size_cmb}
+        combos = {k: v for k, v in combos.items() if k not in ("checkpoint", "training_mode")}
         if combos.keys() - widgets.keys():
             raise ValueError("프로젝트의 combos 항목을 확인하세요.")
-        if widgets.keys() - combos.keys():
-            # 기존 프로젝트에 없는 항목은 기본 프로젝트의 선택지를 사용한다.
+        if "image_size" not in combos:
             combos = load_project(config.DEFAULT_PROJECT)[2] | combos
-
+        combos.setdefault("model", {
+            "default": "M",
+            "options": {size: f"RT-DETRv4-{size}" for size in ("S", "M", "L")},
+        })
         choices = update_combos(combos)
-        modes = {}
-        errors = {}
-        for mode in choices["training_mode"]:
-            try:
-                size = config.TRAINING_MODE_MODELS.get(
-                    mode.lower(), combos["model"]["default"]
-                )
-                if size not in choices["model"]:
-                    raise ValueError(f"{mode}에 필요한 {size} 모델 선택지가 없습니다.")
-                modes[mode] = RTDETRConfig.from_selection(mode, size, combos["image_size"]["default"])
-            except (OSError, yaml.YAMLError, ValueError) as exc:
-                errors[mode] = str(exc)
-        default = combos["training_mode"]["default"]
-        if default in errors:
-            raise ValueError(errors[default])
-
-        self.training_modes = modes
+        self.model_configs = {
+            size: RTDETRConfig.from_selection(model_size=size, imgsz=combos["image_size"]["default"])
+            for size in choices["model"]
+        }
         for key, combo in widgets.items():
             with QSignalBlocker(combo):
                 combo.clear()
                 for value, text in choices[key].items():
                     combo.addItem(text, value)
-                    if key == "training_mode" and value in errors:
-                        item = combo.model().item(combo.count() - 1)
-                        item.setEnabled(False)
-                        item.setToolTip(errors[value])
                 combo.setCurrentIndex(combo.findData(combos[key]["default"]))
-        self.select_training_mode()
+        self.on_model_size_changed()
 
-    def select_training_mode(self) -> None:
-        """학습 모드에 맞는 모델을 표시하고 직접 선택은 비활성화합니다."""
-        mode = self.training_mode_cmb.currentData()
-        if mode is None:
+    def on_model_size_changed(self) -> None:
+        """크기를 직접 선택하면 해당 모델의 기본 가중치로 돌아갑니다."""
+        self.trained_model_path = None
+        self.trained_size = None
+        self.refresh_model_selection()
+
+    def choose_detector_weights(self) -> None:
+        """프로젝트 클래스와 모델 구조가 일치하는 학습 체크포인트를 선택합니다."""
+        name, _ = QFileDialog.getOpenFileName(
+            self, "학습 모델 불러오기", str(self.path_settings["runs"]), "RT-DETRv4 (*.pth *.pt)"
+        )
+        if not name:
             return
-        size = config.TRAINING_MODE_MODELS[mode.lower()]
-        self.model_cmb.setCurrentIndex(self.model_cmb.findData(size))
-        self.model_cmb.setEnabled(False)
+        path = Path(name)
+        try:
+            state = torch.load(str(path), weights_only=True, map_location="cpu", mmap=True)
+            cfg = state["config"]
+            if cfg["classes"] != self.class_names:
+                raise ValueError("모델의 클래스 이름 또는 순서가 프로젝트와 다릅니다.")
+            backbone = cfg["student"]["backbone"]["name"]
+            size = next((key for key, model in self.model_configs.items()
+                         if model.student.backbone["name"] == backbone), None)
+            if size is None or not state["model"] or "ema" not in state:
+                raise ValueError("지원하는 RT-DETRv4 학습 체크포인트를 선택하세요.")
+        except (OSError, KeyError, TypeError, ValueError, RuntimeError, EOFError, pickle.UnpicklingError) as exc:
+            QMessageBox.warning(self, "학습 모델 불러오기", str(exc))
+            return
+        with QSignalBlocker(self.model_cmb):
+            self.model_cmb.setCurrentIndex(self.model_cmb.findData(size))
+        self.trained_size = size
+        self.trained_model_path = path
+        self.refresh_model_selection()
+        self.inputs_changed.emit()
+
+    def refresh_model_selection(self) -> None:
+        size = self.model_cmb.currentData()
+        if size is None:
+            return
+        path = self.trained_model_path or self.path_settings["models"] / f"RTv4-{size}-hgnet.pth"
+        self.detector_weights_le.setText(path.name)
+        self.detector_weights_le.setToolTip(str(path))
         self.update_labeling_panel()
-        cfg = self.training_modes[mode]
+        cfg = self.model_configs[size]
         steps = self.parameter_overrides.get("target_steps", config.TRAIN_TARGET_STEPS)
         epochs = self.parameter_overrides.get("max_epochs", config.TRAIN_MAX_EPOCHS)
         batch = self.parameter_overrides.get("batch_size", cfg.train.loader.batch_size)
-        self.training_mode_cmb.setToolTip(
+        self.model_cmb.setToolTip(
             f"목표 {steps}회 업데이트 · 최대 {epochs} epochs · 배치 {batch}"
         )
 
@@ -416,8 +434,7 @@ class MainWindow(MainUI):
 
     def open_settings(self, item: str | None = None) -> None:
         """프로젝트 작업 설정과 현재 세션의 모델 파라미터를 편집합니다."""
-        mode = self.training_mode_cmb.currentData()
-        cfg = self.training_modes.get(mode)
+        cfg = self.model_configs.get(self.model_cmb.currentData())
         if cfg is None:
             cfg = RTDETRConfig.from_selection()
         base = dict(
@@ -442,7 +459,8 @@ class MainWindow(MainUI):
         self.path_settings.update(dialog.paths)
         if runs_changed:
             self.model_path_le.setText(str(self.path_settings["runs"]))
-            self.select_trained_model()
+            if not self.model_selection_locked:
+                self.select_trained_model()
         settings = dialog.parameters.copy()
         self.set_theme(settings.pop("theme"))
         resolution = self.image_size_cmb.findData(settings.pop("imgsz"))
@@ -460,7 +478,7 @@ class MainWindow(MainUI):
             self.select_trained_model()
             self.step_requested.emit(AutolabelSequence.IDLE)
             self.inputs_changed.emit()
-        self.select_training_mode()
+        self.refresh_model_selection()
 
     # ---------------------------------------------------------------------------
     # 이미지 표시 효과
@@ -1506,6 +1524,8 @@ class MainWindow(MainUI):
     # ---------------------------------------------------------------------------
     def update_labeling_panel(self) -> None:
         """프로젝트·모델·실행 가능 단계에 맞춰 오토라벨링 버튼과 안내 문구를 갱신합니다."""
+        self.browse_weights_btn.setEnabled(not self.model_selection_locked)
+        self.model_cmb.setEnabled(not self.model_selection_locked)
         if self.reviewing:
             return
         step = AutolabelSequence
@@ -1821,7 +1841,11 @@ class MainWindow(MainUI):
     # ---------------------------------------------------------------------------
     @Slot(object)
     def show_training_result(self, info: dict) -> None:
-        """학습 회차의 데이터 버전, 검증 점수와 선택된 가중치 파일명을 로그에 표시합니다."""
+        """완료한 회차의 모델을 선택하고 세션을 초기화할 때까지 고정합니다."""
+        self.trained_model_path = self.path_settings["runs"] / info["weights"]
+        self.trained_size = info["size"]
+        self.model_selection_locked = True
+        self.refresh_model_selection()
         self.log("INFO", f"V{info['dataset_version']} mAP {info['score']:.4f} · "
                          f"선택 {Path(info['weights']).name} ({info['best_score']:.4f})")
 
@@ -1837,7 +1861,7 @@ class MainWindow(MainUI):
                     info = json.loads(record.read_text(encoding="utf-8"))
                     if (info["project"] != str(self.project_path)
                             or info["classes"] != self.class_names
-                            or info["size"] not in ("S", "M", "L")):
+                            or info["size"] not in self.model_configs):
                         continue
                     if "weights" in info:
                         path = folder / info["weights"]
@@ -1862,7 +1886,10 @@ class MainWindow(MainUI):
                     continue
                 if self.trained_model_path:
                     break
-        self.update_labeling_panel()
+        if self.trained_model_path:
+            with QSignalBlocker(self.model_cmb):
+                self.model_cmb.setCurrentIndex(self.model_cmb.findData(self.trained_size))
+        self.refresh_model_selection()
 
     # ---------------------------------------------------------------------------
     # 저장·내보내기와 종료
