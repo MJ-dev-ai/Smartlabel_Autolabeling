@@ -967,11 +967,11 @@ class MainWindow(MainUI):
                 f'<span style="font-size: 12pt">{escape(self.image_paths[idx].name)}</span>'
                 f'<br><b style="font-size: 16pt">Boxes {box_count}</b>'
             )
-        count = len(self.image_canvas.selected_label_ids)
-        summary = f"선택 라벨 {count}개"
+        selected = self.image_canvas.get_labels(selected_only=True)
+        summary = f"선택 라벨 {len(selected)}개"
         center_text, size_text = "Center: —", "Size: —"
-        if count == 1:
-            _, class_id, (x, y, w, h) = self.image_canvas.get_labels(selected_only=True)[0]
+        if selected:
+            _, class_id, (x, y, w, h) = selected[-1]
             name = self.class_names[class_id] if 0 <= class_id < len(self.class_names) else str(class_id)
             summary += f" · {name}"
             center_text = f"Center: {x + w / 2:.0f}, {y + h / 2:.0f} px"
