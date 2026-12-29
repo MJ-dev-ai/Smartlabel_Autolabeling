@@ -28,11 +28,12 @@
 작성자: 장민규
 """
 
+import math
 from collections.abc import Iterable
 from pathlib import Path
 from PySide6.QtCore import QEvent, Qt, QRectF, QPoint, QPointF, Signal
 from PySide6.QtGui import (
-    QAction, QActionGroup, QColor, QContextMenuEvent, QMouseEvent, QPainter,
+    QAction, QActionGroup, QColor, QContextMenuEvent, QFont, QMouseEvent, QPainter,
     QPen, QPixmap, QImage
 )
 from PySide6.QtWidgets import (QGraphicsView, QGraphicsScene, QGraphicsPixmapItem, 
@@ -114,6 +115,8 @@ class ImageCanvas(QGraphicsView):
         self._root_path = (ROOT / root_path).resolve() if root_path is not None else ROOT
         self.image_paths: list[Path] = []
         self._current_image_id: int | None = None
+        self._source_bgr: np.ndarray | None = None
+        self._pointer_view_pos: QPoint | None = None
         self._image_effect_settings = ImageEffectSettings()
         self._scene = QGraphicsScene(self)
         self.setScene(self._scene)
@@ -162,6 +165,9 @@ class ImageCanvas(QGraphicsView):
         self._scene.addItem(self._drawing_area)
         self._min_box_size = 2  # 원본 이미지 기준 px
 
+        self.mm_ruler_enabled = False  # mm 눈금자 표시
+        self.mm_per_pixel: float | None = None
+
         # 마우스 드래그와 크기 조절
         self.state = InteractionState.IDLE
         self._active_button = None
@@ -191,12 +197,27 @@ class ImageCanvas(QGraphicsView):
     # ---------------------------------------------------------------------------
     # 이미지 표시
     # ---------------------------------------------------------------------------
+    @property
+    def pointer_rgb(self) -> tuple[int, int, int] | None:
+        """현재 포인터 아래 원본 픽셀의 RGB를 반환합니다. 이미지 밖이면 None입니다."""
+        image = self._source_bgr
+        if image is None or self._pointer_view_pos is None:
+            return None
+        point = self.mapToScene(self._pointer_view_pos)
+        x, y = point.x(), point.y()
+        if not (0 <= x < image.shape[1] and 0 <= y < image.shape[0]):
+            return None
+        b, g, r = image[int(y), int(x)]
+        return int(r), int(g), int(b)
+
     def clear_image(self) -> None:
         """현재 이미지·후보·편집 박스를 지우고 선택·드래그·배율을 초기화합니다."""
         self.display_labels([])
         self.display_predictions([])
         self._image_item.setPixmap(QPixmap())
         self._current_image_id = None
+        self._source_bgr = None
+        self._pointer_view_pos = None
         self.fit_rect = QRectF()
         self.image_size_changed.emit(QRectF())
         self.resetTransform()
@@ -251,9 +272,11 @@ class ImageCanvas(QGraphicsView):
         pixmap.setDevicePixelRatio(1.0)
 
         self._image_item.setPixmap(pixmap)
+        self._source_bgr = source
         if labels is not None:
             self.display_labels(labels, candidate_ids=candidate_ids)
         if opening_image:
+            self._pointer_view_pos = None
             self._review_rect = QRectF()
             self.fit_rect = self._image_item.boundingRect()
             self._current_image_id = image_id
@@ -297,12 +320,13 @@ class ImageCanvas(QGraphicsView):
         else:
             self.labels_changed.emit(labels)
 
-    def get_labels(self) -> list[tuple[int, int, tuple[float, float, float, float]]]:
-        """현재 라벨을 원본 이미지 좌표의 (label_id, class_id, (x, y, w, h)) 목록으로 반환합니다."""
-        return [
-            (label_id, class_id, item.rect().getRect())
-            for label_id, (class_id, item) in self._label_items.items()
-        ]
+    def get_labels(self, *, selected_only: bool = False) -> list[tuple[int, int, tuple[float, float, float, float]]]:
+        """전체 또는 선택한 라벨을 원본 이미지 좌표로 반환합니다."""
+        labels = []
+        for label_id in self._selected_label_ids if selected_only else self._label_items:
+            class_id, item = self._label_items[label_id]
+            labels.append((label_id, class_id, item.rect().getRect()))
+        return labels
 
     def _create_label_item(self, class_id: int, bbox: QRectF) -> QGraphicsRectItem:
         """박스와 클래스 이름표를 만들어 장면에 추가하고 박스 아이템을 반환합니다."""
@@ -507,7 +531,6 @@ class ImageCanvas(QGraphicsView):
 
     def select_label(self, label_id: int | None, *, toggle: bool = False) -> bool:
         """ID를 단독 선택하거나 기존 선택에서 토글합니다. None은 전체 선택 해제입니다."""
-        previous = self._selected_label_ids.copy()
         if label_id is None:
             self._selected_label_ids.clear()
         elif toggle and label_id in self._selected_label_ids:
@@ -520,8 +543,6 @@ class ImageCanvas(QGraphicsView):
             self._selected_label_ids = [label_id]
         self.state = InteractionState.LABEL_SELECTED if self._selected_label_ids else InteractionState.IDLE
         self._update_selection_markers()
-        if not self.is_overview and previous != self._selected_label_ids:
-            self.selection_changed.emit(self._selected_label_ids)
         return True
 
     def set_label_visibility(self, visible: dict[int, bool]) -> None:
@@ -566,6 +587,8 @@ class ImageCanvas(QGraphicsView):
                 x, y = handle.value
                 marker.setPos(label_rect.center() + QPointF(x * label_rect.width() / 2, y * label_rect.height() / 2))
                 marker.show()
+        if not self.is_overview:
+            self.selection_changed.emit(self._selected_label_ids)
 
     def _create_selection_overlay(self, label_id: int) -> QGraphicsRectItem:
         """선택된 라벨 하나를 강조할 overlay를 만들어 Scene과 목록에 추가합니다."""
@@ -683,7 +706,6 @@ class ImageCanvas(QGraphicsView):
             self._selected_label_ids = remaining
             self.state = InteractionState.LABEL_SELECTED if remaining else InteractionState.IDLE
             self._update_selection_markers()
-            self.selection_changed.emit(remaining)
         self.label_delete_requested.emit(self.get_labels())
 
     def extend_selected_to_image_height(self) -> None:
@@ -723,7 +745,7 @@ class ImageCanvas(QGraphicsView):
         self.label_updated.emit(self.get_labels())
 
     # ---------------------------------------------------------------------------
-    # 검수 오버뷰
+    # 캔버스 오버레이
     # ---------------------------------------------------------------------------
     def set_review_mode(self, mode: str) -> None:
         self.review_mode = mode
@@ -740,7 +762,12 @@ class ImageCanvas(QGraphicsView):
 
     def drawForeground(self, painter: QPainter, rect: QRectF) -> None:
         super().drawForeground(painter, rect)
-        if not self.is_overview or self._current_image_id is None:
+        if self._current_image_id is None:
+            return
+        if not self.is_overview:
+            if self.mm_ruler_enabled and self.mm_per_pixel is not None:
+                self.draw_rulers(painter, self.mm_per_pixel)
+                self.draw_mouse_distance_guides(painter, self.mm_per_pixel)
             return
         if self.review_mode not in ("grid", "label"):
             return
@@ -765,6 +792,208 @@ class ImageCanvas(QGraphicsView):
             painter.drawRect(self._review_rect)
         painter.restore()
 
+    def set_ruler_visible(self, visible: bool) -> None:
+        self.mm_ruler_enabled = visible
+        self.viewport().update()
+
+    def draw_rulers(self, painter: QPainter, mm_per_pixel: float) -> None:
+        """보이는 이미지의 위·왼쪽에 원본 좌표 기준 mm 눈금을 그립니다."""
+        # 원본 이미지 좌표를 사용하기 위한 inverse Transform
+        transform = self.viewportTransform()
+        inverse, invertible = transform.inverted()
+        image_rect = transform.mapRect(self._image_item.boundingRect())
+        visible_rect = image_rect.intersected(QRectF(self.viewport().rect()))
+        if not invertible or visible_rect.isEmpty():
+            return
+
+        # mm 단위 눈금 간격을 구하기 위한 이미지 기준 절대좌표
+        origin_screen_x, origin_screen_y = transform.map(0.0, 0.0)
+        one_x_screen, _ = transform.map(1.0, 0.0)
+        _, one_y_screen = transform.map(0.0, 1.0)
+        # mm_per_pixel을 사용해 mm거리를 구함. mm_per_pixel은 project 세팅 파일에서 가져옴
+        pixels_per_mm_x = abs(one_x_screen - origin_screen_x) / mm_per_pixel
+        pixels_per_mm_y = abs(one_y_screen - origin_screen_y) / mm_per_pixel
+
+        # 현재 이미지 줌 상태에서 눈금 간격이 70 px 이상 벌어지는 눈금 간격을 선택
+        def ruler_steps(pixels_per_mm):
+            candidates = (1.0, 2.0, 5.0, 10.0, 20.0, 50.0,
+                          100.0, 200.0, 500.0)
+            major = candidates[-1]
+            for candidate in candidates:
+                if candidate * pixels_per_mm >= 70.0:
+                    major = candidate
+                    break
+            leading = int(major / (10 ** math.floor(math.log10(major))))
+            minor = major / (4.0 if leading == 2 else 5.0)
+            return major, minor
+
+        major_x, minor_x = ruler_steps(pixels_per_mm_x)
+        major_y, minor_y = ruler_steps(pixels_per_mm_y)
+        ruler_color = QColor(255, 80, 80, 210)
+        label_color = QColor(255, 225, 225)
+        eps = 1e-6
+
+        painter.save()
+        try:
+            painter.setWorldTransform(inverse, True)
+            painter.setClipRect(visible_rect, Qt.ClipOperation.IntersectClip)
+            font = QFont("Arial")
+            font.setPointSize(9)
+            font.setBold(True)
+            painter.setFont(font)
+
+            # 현재 보이는 이미지 전체 기준 양 끝의 mm 좌표 계산
+            x_start_orig, y_start_orig = inverse.map(visible_rect.left(), visible_rect.top())
+            x_end_orig, y_end_orig = inverse.map(visible_rect.right(), visible_rect.bottom())
+            x_min_mm, x_max_mm = x_start_orig * mm_per_pixel, x_end_orig * mm_per_pixel
+            y_min_mm, y_max_mm = y_start_orig * mm_per_pixel, y_end_orig * mm_per_pixel
+
+            # X 방향 눈금
+            # Major는 긴 눈금, Minor는 짧은 눈금
+            tick_mm = math.ceil((x_min_mm - eps) / minor_x) * minor_x
+            while tick_mm <= x_max_mm + eps:
+                screen_x, _ = transform.map(tick_mm / mm_per_pixel, 0.0)
+                is_major = abs(tick_mm / major_x - round(tick_mm / major_x)) < eps
+                tick_len = 16 if is_major else 6
+                painter.setPen(QPen(ruler_color, 1))
+                painter.drawLine(int(screen_x), int(visible_rect.top()),
+                                 int(screen_x), int(visible_rect.top() + tick_len))
+                
+                # Major 눈금의 경우에는 눈금 숫자 표시
+                if is_major:
+                    label = f"{tick_mm:g}"
+                    text_width = painter.fontMetrics().horizontalAdvance(label)
+                    painter.setPen(label_color)
+                    painter.drawText(int(screen_x - text_width / 2), int(visible_rect.top() + 30), label)
+                tick_mm += minor_x
+
+            painter.setPen(label_color)
+            painter.drawText(int(visible_rect.right() - 24),
+                             int(visible_rect.top() + 30), "mm")
+
+            # Y방향 눈금
+            tick_mm = math.ceil((y_min_mm - eps) / minor_y) * minor_y
+            while tick_mm <= y_max_mm + eps:
+                _, screen_y = transform.map(0.0, tick_mm / mm_per_pixel)
+                is_major = abs(tick_mm / major_y - round(tick_mm / major_y)) < eps
+                tick_len = 16 if is_major else 6
+                painter.setPen(QPen(ruler_color, 1))
+                painter.drawLine(int(visible_rect.left()), int(screen_y),
+                                 int(visible_rect.left() + tick_len), int(screen_y))
+                if is_major:
+                    label = f"{tick_mm:g}"
+                    painter.setPen(label_color)
+                    painter.drawText(int(visible_rect.left() + 20), int(screen_y + 4), label)
+                tick_mm += minor_y
+        finally:
+            painter.restore()
+
+    def draw_mouse_distance_guides(self, painter: QPainter, mm_per_pixel: float) -> None:
+        """마우스 위치에 십자선, 좌우 거리 가이드와 절대 mm 좌표를 그립니다."""
+        pos = self._pointer_view_pos
+        if pos is None or not self.viewport().rect().contains(pos):
+            return
+        transform = self.viewportTransform()
+        image_rect = transform.mapRect(self._image_item.boundingRect())
+        inverse, invertible = transform.inverted()
+        if not invertible or not image_rect.contains(QPointF(pos)):
+            return
+
+        # 이미지 기준 절대 좌표를 사용하여 확대 및 축소에 영향받지 않도록 함
+        mouse_orig_x, mouse_orig_y = inverse.map(float(pos.x()), float(pos.y()))
+        center_x, center_y = transform.map(mouse_orig_x, mouse_orig_y)
+
+        painter.save()
+        try:
+            painter.setWorldTransform(inverse, True)
+            painter.setClipRect(image_rect, Qt.ClipOperation.IntersectClip)
+
+            crosshair_pen = QPen(QColor(224, 224, 224, 150), 1, Qt.PenStyle.DashLine)
+            
+            # 마우스 위치 기준 가로세로 가이드라인
+            painter.setPen(crosshair_pen)
+            painter.drawLine(int(center_x), int(image_rect.top()), int(center_x), int(image_rect.bottom()))
+            painter.drawLine(int(image_rect.left()), int(center_y), int(image_rect.right()), int(center_y))
+
+            # 마우스 기준 좌우로 15, 17, 20, 25mm 표시 선
+            guide_pen = QPen(QColor(224, 224, 224, 235), 2, Qt.PenStyle.SolidLine)
+            # 현재 마우스 X, Y위치 폰트
+            label_font = QFont("Arial")
+            label_font.setPointSize(10)
+            label_font.setBold(True)
+            painter.setFont(label_font)
+
+            # 표시선 높이
+            segment_half_height = 20
+            segment_top = max(image_rect.top(), center_y - segment_half_height)
+            segment_bottom = min(image_rect.bottom(), center_y + segment_half_height)
+
+            metrics = painter.fontMetrics()
+            text_height = metrics.height()
+            previous_x = None
+            label_offset_y = 0
+            visible = image_rect.intersected(QRectF(self.viewport().rect()))
+            labels_top, labels_bottom = segment_top, segment_bottom
+            for offset_mm in (15.0, 17.0, 20.0, 25.0):
+                offset_orig_px = offset_mm / mm_per_pixel
+                # 실제로 표시선을 그리기 위해 라벨 기준 좌표로 변환
+                left_x, _ = transform.map(mouse_orig_x - offset_orig_px, mouse_orig_y)
+                right_x, _ = transform.map(mouse_orig_x + offset_orig_px, mouse_orig_y)
+
+                painter.setPen(guide_pen)
+                for guide_x in (left_x, right_x):
+                    if image_rect.left() < guide_x < image_rect.right():
+                        painter.drawLine(int(guide_x), int(segment_top), int(guide_x), int(segment_bottom))
+
+                # 각 표시선 위에 눈금 표시
+                label_text = f"{int(offset_mm)}"
+                text_width = metrics.horizontalAdvance(label_text)
+                rect_width = text_width + 8
+                rect_height = text_height + 4
+                # 이전 숫자의 높이를 유지하고, 가로 간격이 부족할 때만 한 줄 더 띄움
+                if previous_x is not None and right_x - previous_x < rect_width:
+                    label_offset_y += rect_height + 2
+                previous_x = right_x
+                label_y = segment_top - 5 - label_offset_y
+                if label_y - text_height < visible.top():
+                    label_y = segment_bottom + text_height + 5 + label_offset_y
+                rect_y = int(label_y - text_height + 2)
+                for guide_x in (left_x, right_x):
+                    if not image_rect.left() < guide_x < image_rect.right():
+                        continue
+                    if visible.left() - rect_width / 2 < guide_x < visible.right() + rect_width / 2:
+                        labels_top = min(labels_top, rect_y)
+                        labels_bottom = max(labels_bottom, rect_y + rect_height)
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.setBrush(QColor(255, 255, 255, 230))
+                    painter.drawRoundedRect(int(guide_x - rect_width / 2), rect_y, rect_width, rect_height, 3, 3)
+                    painter.setPen(QColor(0, 0, 0))
+                    painter.drawText(int(guide_x - text_width / 2), int(label_y), label_text)
+
+            # 현재 마우스 위치에 마우스의 이미지 기준 절대 좌표를 mm 단위로 표기함
+            # 이미지 오른쪽 끝이나 아래에 닿으면 반대 방향으로 표기
+            position_text = (f"X {mouse_orig_x * mm_per_pixel:.1f} mm   Y {mouse_orig_y * mm_per_pixel:.1f} mm")
+            badge_width = metrics.horizontalAdvance(position_text) + 14
+            badge_height = metrics.height() + 8
+            badge_x = center_x + 12
+            if badge_x + badge_width > visible.right():
+                badge_x = center_x - badge_width - 12
+            badge_x = max(visible.left(), min(badge_x, visible.right() - badge_width))
+            badge_y = labels_bottom + 6
+            if badge_y + badge_height > visible.bottom():
+                badge_y = labels_top - badge_height - 6
+            if badge_y < visible.top():
+                badge_y = center_y - badge_height / 2
+            badge_y = max(visible.top(), min(badge_y, visible.bottom() - badge_height))
+
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(32, 32, 32, 210))
+            painter.drawRoundedRect(int(badge_x), int(badge_y), badge_width, badge_height, 4, 4)
+            painter.setPen(QColor(235, 235, 235))
+            painter.drawText(int(badge_x + 7), int(badge_y + metrics.ascent() + 4), position_text)
+        finally:
+            painter.restore()
+
     # ---------------------------------------------------------------------------
     # 화면 맞춤과 확대·축소
     # ---------------------------------------------------------------------------
@@ -776,12 +1005,13 @@ class ImageCanvas(QGraphicsView):
         self._image_item.setTransformationMode(Qt.SmoothTransformation if interpolate else Qt.FastTransformation)
 
     def set_view_margin(self, pixels: int) -> None:
+        """이미지 주변에 여백을 주어 이미지 끝부분 선택을 용이하게 합니다."""
         if self._view_margin != pixels:
             self._view_margin = pixels
             self.fit_region(self.fit_rect)
 
     def fit_region(self, rect: QRectF) -> None:
-        """원본 이미지 좌표의 영역에 화면을 맞추고 다음 Fit 대상으로 기억합니다."""
+        """rect영역에 현재 화면을 확대 및 축소하여 맞춥니다. 이미지 전체 영역을 입력하면 원래 zoom으로 돌아갑니다."""
         bounds = self._image_item.boundingRect()
         rect = rect.intersected(bounds)
         if rect.isEmpty():
@@ -799,15 +1029,20 @@ class ImageCanvas(QGraphicsView):
         self.zoom_changed.emit(self.transform().m11())
 
     def zoom_in(self) -> None:
+        """확대 시 zoom_factor만큼 확대합니다."""
         if self.isEnabled():
             self.zoom_by(self._zoom_factor)
 
     def zoom_out(self) -> None:
+        """축소 시 zoom_factor만큼 축소합니다."""
         if self.isEnabled():
             self.zoom_by(1 / self._zoom_factor)
 
     def zoom_by(self, factor: float, anchor: QPointF | None = None) -> None:
-        """지정한 화면 위치 아래의 이미지 지점을 고정한 채 factor 배율로 확대·축소합니다. 위치 미지정 시 화면 중심을 사용합니다."""
+        """
+        지정한 factor만큼 확대 및 축소합니다. factor가 1보다 크면 확대, 1보다 작으면 축소합니다.
+        anchor는 확대 및 축소 기준점입니다. 지정하지 않을 시 화면 중심 기준으로 확대 및 축소합니다.
+        """
         if (self.is_overview and self.review_mode != "anomaly") or self._image_item.pixmap().isNull():
             return
         viewport = self.viewport().rect()
@@ -824,7 +1059,7 @@ class ImageCanvas(QGraphicsView):
             scene_point.x() - point.x() / target, scene_point.y() - point.y() / target,
             viewport.width() / target, viewport.height() / target,
         )
-        # 이미지가 화면보다 작거나 구석에 있어도 스크롤 범위가 앵커 보정을 막지 않게 합니다.
+        # 이미지가 화면 구석에 있어도 anchor기준으로 확대할 수 있게 여백을 둡니다.
         rounding = 2 / target
         self._scene.setSceneRect(self.sceneRect().united(
             visible.adjusted(-rounding, -rounding, rounding, rounding),
@@ -833,6 +1068,7 @@ class ImageCanvas(QGraphicsView):
         self.zoom_changed.emit(self.transform().m11())
 
     def resizeEvent(self, event) -> None:
+        """UI에 현재 ZOOM 수치를 전송합니다."""
         super().resizeEvent(event)
         if self.is_overview:
             self.fit_region(self._image_item.boundingRect())
@@ -860,11 +1096,14 @@ class ImageCanvas(QGraphicsView):
     # ---------------------------------------------------------------------------
     def mousePressEvent(self, event: QMouseEvent) -> None:
         """누른 버튼과 위치에 따라 화면 이동, 박스 생성·선택·이동 또는 크기 조절을 시작합니다."""
+        # is_overview이면 검수 캔버스입니다.
         if self.is_overview:
+            # 그리드 검수 시 그리드 클릭 이벤트
             if self.review_mode == "grid" and event.button() == Qt.MouseButton.LeftButton:
                 self.grid_selected.emit(self.mapToScene(event.position().toPoint()))
             event.accept()
             return
+        # 마우스 이벤트 발생 불가 상태
         if (self.state not in (InteractionState.IDLE, InteractionState.LABEL_SELECTED)
             or self._image_item.pixmap().isNull()
         ):
@@ -925,15 +1164,25 @@ class ImageCanvas(QGraphicsView):
         self._update_cursor(pos)
         event.accept()
 
+    def leaveEvent(self, event: QEvent) -> None:
+        """마우스 포인터가 위젯 밖으로 나갔을 때 mm 눈금을 표시하지 않습니다."""
+        self._pointer_view_pos = None
+        if self.mm_ruler_enabled:
+            self.viewport().update()
+        super().leaveEvent(event)
+
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         """드래그 중이면 화면이나 박스를 갱신하고, 드래그 중이 아니면 포인터 위치와 커서 모양을 갱신합니다."""
-        self.pointer_moved.emit(self.mapToScene(event.position().toPoint()))
+        self._pointer_view_pos = event.position().toPoint()
+        if self.mm_ruler_enabled:
+            self.viewport().update()
         if self._active_button is None:
             super().mouseMoveEvent(event)
             self._update_cursor(event.position().toPoint())
-            return
-        self._update_drag(event)
-        event.accept()
+        else:
+            self._update_drag(event)
+            event.accept()
+        self.pointer_moved.emit(self.mapToScene(self._pointer_view_pos))
 
     def _update_drag(self, event: QMouseEvent) -> None:
         """마우스 좌표에 따라 화면을 이동하거나 생성·이동·크기 조절 중인 박스를 갱신합니다."""
@@ -945,11 +1194,6 @@ class ImageCanvas(QGraphicsView):
             horizontal.setValue(horizontal.value() - delta.x())
             vertical.setValue(vertical.value() - delta.y())
             self._last_pos = pos
-            return
-
-        # 드래그 도중 편집이 비활성화되면 변경 전 박스로 복원합니다.
-        if self.is_overview:
-            self._reset_drag_state(cancel=True)
             return
 
         bounds = self._image_item.boundingRect()

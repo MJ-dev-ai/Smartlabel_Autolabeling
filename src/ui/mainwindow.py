@@ -144,6 +144,7 @@ class MainWindow(MainUI):
 
     def connect_ui(self) -> None:
         """버튼·단축키·파일 목록·캔버스 편집 시그널을 해당 작업을 처리하는 함수에 연결합니다."""
+        self.image_canvas.pointer_moved.connect(self._show_pointer)
         self.review_mode_buttons = {
             "grid": self.grid_mode_btn, "label": self.label_mode_btn,
             "anomaly": self.anomaly_mode_btn,
@@ -171,6 +172,7 @@ class MainWindow(MainUI):
         editor = self.image_canvas
         overview = self.review_canvas
         editor.selection_changed.connect(overview.set_overview_selection)
+        editor.selection_changed.connect(self.update_image_info)
         for signal in (editor.label_add_requested, editor.label_delete_requested,
                        editor.label_updated, editor.label_class_changed, editor.labels_changed):
             signal.connect(self.sync_overview_labels)
@@ -231,6 +233,9 @@ class MainWindow(MainUI):
         self.open_settings_btn.clicked.connect(lambda: self.open_settings())
         self.class_settings_btn.clicked.connect(lambda: self.open_settings("class"))
 
+        # 눈금 버튼
+        self.mm_ruler_btn.toggled.connect(self.image_canvas.set_ruler_visible)
+
     def log(self, level: str, msg: str, timestamp: str | None = None) -> None:
         """src/core/logger.py에서 선언한 로그 및 앱 하단 로그 바에 앱 로그를 기록합니다.
 
@@ -262,6 +267,11 @@ class MainWindow(MainUI):
         try:
             project_name, class_names, combos, effects, settings = read_project(project_yml)
             parameters = PROJECT_PARAMETERS | settings.get("parameters", {})
+            mm_per_pixel = parameters.get("mm_per_pixel")
+            if mm_per_pixel is not None and (
+                type(mm_per_pixel) not in (float, int) or not 0 < mm_per_pixel < float("inf")
+            ):
+                raise ValueError("labeling.mm_per_pixel은 양의 유한한 숫자여야 합니다.")
             limits = dict(inside_margin=(0, 100), outside_margin=(0, 100), zoom_factor=(1.01, 3),
                           grid_default=(1, 12), view_margin=(0, 512), review_margin=(0, 4096),
                           user_view_margin=(0, 512), user_confidence=(0, 1))
@@ -303,6 +313,9 @@ class MainWindow(MainUI):
         self.path_settings = paths
         self.model_path_le.setText(str(paths["runs"]))
         self.apply_workspace_parameters(parameters, reset_grid=True)
+        self.image_canvas.mm_per_pixel = mm_per_pixel
+        self.mm_ruler_btn.setEnabled(mm_per_pixel is not None)
+        self.image_canvas.viewport().update()
         self.project_path = project_yml.resolve()
         self.apply_project_effects(effects)
         self.project_name_lbl.setText(project_name)
@@ -331,11 +344,21 @@ class MainWindow(MainUI):
         self.update_file_explorer()
         self.image_canvas.set_class_names(class_names)
         self.review_canvas.set_class_names(class_names)
+        self.update_image_info()
         summary = ", ".join(class_names[:3])
         if num_classes > 3:
             summary += f" 외 {num_classes - 3}개"
-        self.class_info_lbl.setText(f"총 {num_classes}개 · {summary}")
+        self.class_info_lbl.setText(f"클래스 {num_classes}개 · {summary}")
         self.class_info_lbl.setToolTip("\n".join(class_names))
+
+    def _show_pointer(self, point: QPointF) -> None:
+        """캔버스 포인터의 이미지 좌표를 상태 표시줄에 표시합니다."""
+        if self.empty_image_lbl.isHidden() and self.image_canvas.sceneRect().contains(point):
+            rgb = self.image_canvas.pointer_rgb
+            color = "—" if rgb is None else f"{rgb[0]}, {rgb[1]}, {rgb[2]}"
+            self.cursor_position_lbl.setText(
+                f"X: {int(point.x())}    Y: {int(point.y())}    RGB: {color}"
+            )
 
     def setup_project_combos(self, combos: dict) -> None:
         """프로젝트의 검출 모델 크기와 해상도를 구성합니다."""
@@ -350,6 +373,12 @@ class MainWindow(MainUI):
             "options": {size: f"RT-DETRv4-{size}" for size in ("S", "M", "L")},
         })
         choices = update_combos(combos)
+        model_choices = {
+            name.removeprefix("RT-DETRv4-"): text for name, text in choices["model"].items()
+        }
+        if len(model_choices) != len(choices["model"]) or model_choices.keys() - {"S", "M", "L"}:
+            raise ValueError("combos.model에는 RT-DETRv4-S, M, L 크기를 한 번씩만 지정하세요.")
+        choices["model"] = model_choices
         self.model_configs = {
             size: RTDETRConfig.from_selection(model_size=size, imgsz=combos["image_size"]["default"])
             for size in choices["model"]
@@ -359,7 +388,10 @@ class MainWindow(MainUI):
                 combo.clear()
                 for value, text in choices[key].items():
                     combo.addItem(text, value)
-                combo.setCurrentIndex(combo.findData(combos[key]["default"]))
+                default = combos[key]["default"]
+                if key == "model":
+                    default = default.removeprefix("RT-DETRv4-")
+                combo.setCurrentIndex(combo.findData(default))
         self.on_model_size_changed()
 
     def on_model_size_changed(self) -> None:
@@ -439,6 +471,7 @@ class MainWindow(MainUI):
             cfg = RTDETRConfig.from_selection()
         base = dict(
             **PROJECT_PARAMETERS, prompt_margin=0, imgsz=self.image_size_cmb.currentData(),
+            model_size=self.model_cmb.currentData(),
             initial_ratio=config.INITIAL_LABEL_RATIO, prompt_confidence=config.PET_DINO_CONFIDENCE,
             validation_ratio=cfg.runtime.validation_ratio, batch_size=cfg.train.loader.batch_size,
             lr=cfg.optimizer["lr"], backbone_lr=next(g["lr"] for g in cfg.common.optimizer_groups if "lr" in g),
@@ -463,6 +496,9 @@ class MainWindow(MainUI):
                 self.select_trained_model()
         settings = dialog.parameters.copy()
         self.set_theme(settings.pop("theme"))
+        model_index = self.model_cmb.findData(settings.pop("model_size"))
+        if model_index >= 0 and not self.model_selection_locked:
+            self.model_cmb.setCurrentIndex(model_index)
         resolution = self.image_size_cmb.findData(settings.pop("imgsz"))
         if resolution >= 0:
             self.image_size_cmb.setCurrentIndex(resolution)
@@ -922,13 +958,27 @@ class MainWindow(MainUI):
         else:
             self.update_navigation()
 
-    def update_image_info(self, box_count: int) -> None:
+    @Slot()
+    def update_image_info(self, box_count: int | None = None) -> None:
+        """이미지 정보와 선택 라벨의 원본 픽셀 중심·크기를 표시합니다."""
         idx = self.current_image_index
-        if 0 <= idx < len(self.image_paths):
+        if box_count is not None and 0 <= idx < len(self.image_paths):
             self.image_info_lbl.setText(
                 f'<span style="font-size: 12pt">{escape(self.image_paths[idx].name)}</span>'
                 f'<br><b style="font-size: 16pt">Boxes {box_count}</b>'
             )
+        count = len(self.image_canvas.selected_label_ids)
+        summary = f"선택 라벨 {count}개"
+        center_text, size_text = "Center: —", "Size: —"
+        if count == 1:
+            _, class_id, (x, y, w, h) = self.image_canvas.get_labels(selected_only=True)[0]
+            name = self.class_names[class_id] if 0 <= class_id < len(self.class_names) else str(class_id)
+            summary += f" · {name}"
+            center_text = f"Center: {x + w / 2:.0f}, {y + h / 2:.0f} px"
+            size_text = f"Size: {w:.0f} × {h:.0f} px"
+        self.selected_label_info_lbl.setText(summary)
+        self.selected_label_center_lbl.setText(center_text)
+        self.selected_label_size_lbl.setText(size_text)
 
     def update_navigation(self):
         """현재 이미지 번호, 이동·저장 버튼, 미저장 수와 검수 완료·승인·거절 수를 갱신합니다."""
@@ -1145,6 +1195,7 @@ class MainWindow(MainUI):
         self.review_canvas.image_paths = self.image_paths
         self.review_canvas.setVisible(mode != "normal")
         self.image_canvas.setVisible(mode != "anomaly")
+        self.mm_ruler_btn.setVisible(mode != "anomaly" and 0 <= self.current_image_index < len(self.image_paths))
         self.anomaly_panel.setVisible(mode == "anomaly")
         self.canvas_wgt.layout().activate()
         self.image_canvas.fit_rect = self.image_canvas._image_item.boundingRect()

@@ -19,9 +19,10 @@ class SettingsWindow(SettingsUI):
             self.path_edits[key].setText(str(path))
         for name in parent.class_names:
             self.add_class(name)
-        resolutions = parent.image_size_cmb
-        for i in range(resolutions.count()):
-            self.choices["imgsz"].addItem(resolutions.itemText(i), resolutions.itemData(i))
+        for key, source in (("model_size", parent.model_cmb), ("imgsz", parent.image_size_cmb)):
+            for i in range(source.count()):
+                self.choices[key].addItem(source.itemText(i), source.itemData(i))
+        self.choices["model_size"].setEnabled(not parent.model_selection_locked)
         for key, value in (parameters | {"theme": parent.theme_mode}).items():
             if key in self.choices:
                 combo = self.choices[key]

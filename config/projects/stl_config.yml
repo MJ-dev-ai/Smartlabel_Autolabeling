@@ -26,6 +26,7 @@ paths:
 # 라벨링 및 검수
 # ---------------------------------------------------------------------------
 labeling:
+    mm_per_pixel: 0.14892578125     # 152.5 mm / 1024 px
     inside_margin: 8
     outside_margin: 4
 
@@ -79,6 +80,9 @@ effects:
 # 오토라벨링 선택지 및 기본값
 # ---------------------------------------------------------------------------
 combos:
+    model:
+        default: "RT-DETRv4-S"
+        options: ["RT-DETRv4-S", "RT-DETRv4-M", "RT-DETRv4-L"]
     image_size:
         default: 544
         options: [544, 640, 960, 1280]

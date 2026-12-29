@@ -67,8 +67,8 @@ QTabWidget::pane {
     background-color: #292929;
     top: -1px;
 }
-QScrollArea#cnrEffectScroll { border: none; background-color: transparent; }
-QScrollArea#cnrEffectScroll > QWidget > QWidget { background-color: transparent; }
+QScrollArea#rightControlsScroll { border: none; background-color: transparent; }
+QScrollArea#rightControlsScroll > QWidget > QWidget { background-color: transparent; }
 QTabWidget QTabBar::tab {
     min-height: 22px;
     padding: 2px 10px;
@@ -115,9 +115,11 @@ QWidget#mainWgt { font-size: 10pt; }
 #autoLabelingBodyWgt QPushButton:disabled {
     color: #999999; background-color: #323232; border-color: #494949;
 }
+#mmRulerBtn:checked,
 #autoLabelingBodyWgt QPushButton[accent="true"]:enabled {
     background-color: #0d7377; border-color: #13888c; color: white;
 }
+#mmRulerBtn:checked:hover,
 #autoLabelingBodyWgt QPushButton[accent="true"]:enabled:hover { background-color: #11868a; }
 
 QPushButton[iconName="fit"] { qproperty-icon: url("ICON_DIR/dark/fit.svg"); }

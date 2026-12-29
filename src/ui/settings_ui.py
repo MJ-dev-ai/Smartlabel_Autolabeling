@@ -138,6 +138,7 @@ class SettingsUI(QDialog):
             elif title == "검수":
                 self._add_choice(form, "grid_order", "그리드 셀 이동 순서", [("세로 우선", "column"), ("가로 우선", "row")])
             elif title == "RT-DETR 설정":
+                self._add_choice(form, "model_size", "검출 모델", [])
                 self._add_choice(form, "imgsz", "입력 해상도", [])
             for key, text, low, high, decimals, suffix in fields:
                 if decimals:

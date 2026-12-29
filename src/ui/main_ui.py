@@ -225,7 +225,10 @@ class MainUI(QWidget):
         self.image_info_lbl.setTextFormat(Qt.RichText)
         self.image_info_lbl.setStyleSheet("font-size: 16pt;")
         self.image_info_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        canvas_layout.addWidget(self.image_info_lbl)
+        image_header = QHBoxLayout()
+        image_header.setContentsMargins(8, 8, 8, 0)
+        image_header.addWidget(self.image_info_lbl, 1)
+        canvas_layout.addLayout(image_header)
         canvas_row = QHBoxLayout()
         canvas_layout.addLayout(canvas_row, 1)
         self.review_canvas = ImageCanvas(self.canvas_wgt, is_overview=True)
@@ -256,7 +259,26 @@ class MainUI(QWidget):
         self.empty_image_lbl = label("이미지 폴더를 열어 시작하세요", "muted")
         self.empty_image_lbl.setAlignment(Qt.AlignCenter)
         self.empty_image_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
-        QVBoxLayout(self.image_canvas.viewport()).addWidget(self.empty_image_lbl)
+        viewport = self.image_canvas.viewport()
+        QVBoxLayout(viewport).addWidget(self.empty_image_lbl)
+        self.mm_ruler_btn = QPushButton("눈금")
+        self.mm_ruler_btn.setCheckable(True)
+        self.mm_ruler_btn.setChecked(False)
+        self.mm_ruler_btn.setFixedSize(44, 28)
+        self.mm_ruler_btn.setShortcut("Shift+R")
+        self.mm_ruler_btn.setToolTip("절대 눈금과 마우스 측정 가이드 (Shift+R)")
+        self.mm_ruler_btn.setCursor(Qt.PointingHandCursor)
+        self.mm_ruler_btn.setStyleSheet(
+            "QPushButton { border-radius: 4px; font-weight: bold; font-size: 11px; padding: 0; }"
+        )
+        self.mm_ruler_btn.setFocusPolicy(Qt.NoFocus)
+        self.mm_ruler_btn.hide()
+        image_header.addWidget(self.mm_ruler_btn, alignment=Qt.AlignVCenter)
+        self.image_canvas.image_size_changed.connect(
+            lambda rect: self.mm_ruler_btn.setVisible(
+                not rect.isEmpty() and not self.image_canvas.isHidden()
+            )
+        )
         self.image_canvas.image_size_changed.connect(self._show_image_size)
         self._build_explorer()
         self.main_spl.setHandleWidth(4)
@@ -272,7 +294,6 @@ class MainUI(QWidget):
         self.review_canvas.image_size_changed.connect(
             lambda rect: self._show_image_size(rect) if self.image_canvas.isHidden() else None
         )
-        self.image_canvas.pointer_moved.connect(self._show_pointer)
 
         ui_types = (QWidget, QStandardItemModel)
         for name, obj in vars(self).items():
@@ -504,6 +525,18 @@ class MainUI(QWidget):
         column = QVBoxLayout(self.right_panel_wgt)
         column.setContentsMargins(8, 0, 0, 0)
         column.setSpacing(10)
+        controls_scroll = QScrollArea()
+        controls_scroll.setObjectName("rightControlsScroll")
+        controls_scroll.setWidgetResizable(True)
+        controls_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        controls_scroll.setFrameShape(QFrame.NoFrame)
+        column.addWidget(controls_scroll, 1)
+        controls = QWidget()
+        controls_layout = QVBoxLayout(controls)
+        controls_layout.setContentsMargins(0, 0, 0, 0)
+        controls_layout.setSpacing(10)
+        controls_layout.setAlignment(Qt.AlignTop)
+        controls_scroll.setWidget(controls)
         (
             self.labeling_frm,
             self.toggle_labeling_btn,
@@ -511,7 +544,7 @@ class MainUI(QWidget):
             form,
         ) = section("라벨링")
         self.labeling_frm.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
-        column.addWidget(self.labeling_frm)
+        controls_layout.addWidget(self.labeling_frm)
         self.class_cmb = QComboBox()
         self.class_cmb.setMinimumContentsLength(8)
         self.class_cmb.setSizeAdjustPolicy(
@@ -523,9 +556,17 @@ class MainUI(QWidget):
         self.class_settings_btn.setToolTip("클래스 설정")
         self.class_settings_btn.setAccessibleName("클래스 설정")
         row(form, self.class_cmb, self.class_settings_btn).setStretch(0, 1)
-        self.class_info_lbl = label("총 0개", "muted")
+        self.class_info_lbl = label("클래스 0개", "muted")
         self.class_info_lbl.setWordWrap(True)
         form.addWidget(self.class_info_lbl)
+        divider = QFrame()
+        divider.setFrameShape(QFrame.Shape.HLine)
+        form.addWidget(divider)
+        self.selected_label_info_lbl = label("선택 라벨 0개")
+        form.addWidget(self.selected_label_info_lbl)
+        self.selected_label_center_lbl = label("Center: —", "muted")
+        self.selected_label_size_lbl = label("Size: —", "muted")
+        row(form, self.selected_label_center_lbl, self.selected_label_size_lbl, None).setSpacing(12)
 
         (
             self.image_effect_frm,
@@ -534,22 +575,14 @@ class MainUI(QWidget):
             form,
         ) = section("영상 보정·분석")
         self.image_effect_frm.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
-        column.addWidget(self.image_effect_frm)
+        controls_layout.addWidget(self.image_effect_frm)
 
         self.image_effect_tabs = QTabWidget()
         self.image_effect_tabs.setObjectName("imageEffectTabs")
         self.image_effect_tabs.setDocumentMode(False)
         self.image_effect_tabs.setMinimumWidth(0)
         self.image_effect_tabs.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.cnr_effect_scroll = QScrollArea()
-        self.cnr_effect_scroll.setObjectName("cnrEffectScroll")
-        self.cnr_effect_scroll.setWidgetResizable(True)
-        self.cnr_effect_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.cnr_effect_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.cnr_effect_scroll.setFrameShape(QFrame.NoFrame)
-        self.cnr_effect_scroll.setMaximumHeight(220)
-        self.cnr_effect_scroll.setWidget(self.image_effect_tabs)
-        form.addWidget(self.cnr_effect_scroll)
+        form.addWidget(self.image_effect_tabs)
 
         basic_effect_page = QWidget()
         basic_effect_page.setMinimumWidth(0)
@@ -809,7 +842,7 @@ class MainUI(QWidget):
         self.image_summary_lbl = label("이미지 없음    ·    미저장 0장")
         self.image_summary_lbl.setMinimumWidth(0)
         self.image_summary_lbl.setMaximumWidth(380)
-        self.cursor_position_lbl = label("X: —    Y: —", "muted")
+        self.cursor_position_lbl = label("X: —    Y: —    RGB: —", "muted")
         self.image_size_lbl = label("— × —", "muted")
         self.zoom_status_lbl = label("Zoom: 100%")
         bar.addWidget(self.work_state_lbl)
@@ -851,18 +884,11 @@ class MainUI(QWidget):
         self.zoom_level_lbl.setText(f"{scale:.0%}")
         self.zoom_status_lbl.setText(f"Zoom: {scale:.0%}")
 
-    def _show_pointer(self, point) -> None:
-        """포인터가 이미지 안에 있으면 이미지 좌표를 표시하고 밖에 있으면 좌표 표시를 비웁니다."""
-        if self.empty_image_lbl.isHidden() and self.image_canvas.sceneRect().contains(point):
-            self.cursor_position_lbl.setText(f"X: {int(point.x())}    Y: {int(point.y())}")
-        else:
-            self.cursor_position_lbl.setText("X: —    Y: —")
-
     # ---------------------------------------------------------------------------
     # 창 이벤트와 전체 화면
     # ---------------------------------------------------------------------------
     def eventFilter(self, watched, event):
-        """캔버스 위치나 크기가 바뀌면 상단 이미지 이동 버튼을 캔버스 중앙에 맞춰 재배치합니다."""
+        """캔버스 크기에 맞춰 상단 탐색 버튼의 위치를 갱신합니다."""
         if watched is self.canvas_wgt and event.type() in (QEvent.Move, QEvent.Resize):
             center = self.canvas_wgt.x() + self.canvas_wgt.width() // 2
             gap = (

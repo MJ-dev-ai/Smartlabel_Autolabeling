@@ -67,8 +67,8 @@ QTabWidget::pane {
     background-color: #ffffff;
     top: -1px;
 }
-QScrollArea#cnrEffectScroll { border: none; background-color: transparent; }
-QScrollArea#cnrEffectScroll > QWidget > QWidget { background-color: transparent; }
+QScrollArea#rightControlsScroll { border: none; background-color: transparent; }
+QScrollArea#rightControlsScroll > QWidget > QWidget { background-color: transparent; }
 QTabWidget QTabBar::tab {
     min-height: 22px;
     padding: 2px 10px;
@@ -115,9 +115,11 @@ QWidget#mainWgt { font-size: 10pt; }
 #autoLabelingBodyWgt QPushButton:disabled {
     color: #61707b; background-color: #f7fbfa; border-color: #cbd4da;
 }
+#mmRulerBtn:checked,
 #autoLabelingBodyWgt QPushButton[accent="true"]:enabled {
     background-color: #dbf4eb; border-color: #8fcbb9; color: #124d43;
 }
+#mmRulerBtn:checked:hover,
 #autoLabelingBodyWgt QPushButton[accent="true"]:enabled:hover { background-color: #c6ecde; }
 
 /* Light toolbar artwork */
